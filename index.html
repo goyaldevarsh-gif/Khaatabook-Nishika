@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#A6243C">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Nishika Khata">
+<title>Nishika Khata Book</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script src="lib/jspdf.umd.min.js"></script>
+<script src="lib/jspdf.plugin.autotable.min.js"></script>
+</head>
+<body>
+<div id="app">
+
+  <header class="app-header">
+    <div class="firm-name" id="hdr-firm-name">Nishika Creation</div>
+    <div class="firm-sub" id="hdr-firm-sub">Divyansh Goyal · Khata Book</div>
+    <div class="header-stats">
+      <div class="hstat">
+        <div class="hstat-label">Total Udhaar</div>
+        <div class="hstat-value tabular" id="stat-total-due">₹0</div>
+      </div>
+      <div class="hstat">
+        <div class="hstat-label">Is Mahine Jama</div>
+        <div class="hstat-value tabular" id="stat-month-collection">₹0</div>
+      </div>
+    </div>
+  </header>
+
+  <div id="views">
+
+    <!-- ============ HOME ============ -->
+    <section class="view active" id="view-home">
+      <div class="quick-actions">
+        <button class="qa-btn" onclick="openTxnModal({type:'sale'})"><span class="qa-icon">🧾</span>Nayi Sale</button>
+        <button class="qa-btn" onclick="openTxnModal({type:'payment'})"><span class="qa-icon">💵</span>Jama</button>
+        <button class="qa-btn" onclick="openTxnModal({type:'return'})"><span class="qa-icon">↩️</span>Return</button>
+        <button class="qa-btn" onclick="openPartyModal()"><span class="qa-icon">👤</span>Nayi Party</button>
+      </div>
+
+      <div class="search-box">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="text" id="home-search" placeholder="Party ka naam ya number dhundo..." oninput="renderPartyList()">
+      </div>
+
+      <div class="section-title">Parties</div>
+      <div class="party-list" id="party-list"></div>
+    </section>
+
+    <!-- ============ KHATA (party detail) ============ -->
+    <section class="view" id="view-khata">
+      <button class="btn btn-ghost" style="padding:6px 0 12px;margin-left:-4px" onclick="backToHome()">← Home</button>
+      <div class="khata-header" id="khata-header"></div>
+      <div class="khata-actions">
+        <button class="btn btn-secondary" onclick="openTxnModal({partyId: selectedPartyId, type:'sale'})">🧾 Sale</button>
+        <button class="btn btn-secondary" onclick="openTxnModal({partyId: selectedPartyId, type:'payment'})">💵 Jama</button>
+        <button class="btn btn-secondary" onclick="openTxnModal({partyId: selectedPartyId, type:'return'})">↩️ Return</button>
+      </div>
+      <div class="section-title" style="margin-top:20px">Khata</div>
+      <div class="ledger" id="khata-ledger"></div>
+    </section>
+
+    <!-- ============ SALES (date-wise, all parties) ============ -->
+    <section class="view" id="view-sales">
+      <div class="section-title">Bikri — Date Wise</div>
+      <div class="chip-row" id="sales-range-chips">
+        <button class="chip active" data-range="today" onclick="setSalesRange('today')">Aaj</button>
+        <button class="chip" data-range="week" onclick="setSalesRange('week')">Yeh Hafta</button>
+        <button class="chip" data-range="month" onclick="setSalesRange('month')">Yeh Mahina</button>
+        <button class="chip" data-range="all" onclick="setSalesRange('all')">Sab</button>
+      </div>
+      <div class="stat-card wide" style="margin-bottom:14px">
+        <div class="sc-label">Total Sale (chuna hua period)</div>
+        <div class="sc-value tabular" id="sales-range-total">₹0</div>
+      </div>
+      <div class="ledger" id="sales-list"></div>
+    </section>
+
+    <!-- ============ SETTINGS ============ -->
+    <section class="view" id="view-settings">
+      <div class="section-title">Firm Details</div>
+      <div class="settings-group">
+        <div class="settings-row">
+          <div class="sr-label">Firm Ka Naam</div>
+          <input type="text" id="set-firm-name" oninput="saveSettingsLive()">
+        </div>
+        <div class="settings-row">
+          <div class="sr-label">Owner Ka Naam</div>
+          <input type="text" id="set-owner-name" oninput="saveSettingsLive()">
+        </div>
+      </div>
+
+      <div class="section-title">Data Backup</div>
+      <div class="settings-group">
+        <div class="settings-row">
+          <div class="sr-label">Export</div>
+          <button class="btn btn-secondary btn-block" onclick="exportData()">⬇️ Sara Data Export Karo (JSON)</button>
+          <button class="btn btn-secondary btn-block" style="margin-top:8px" onclick="exportAllPartiesPDF()">📄 Khata Report PDF Banao</button>
+        </div>
+        <div class="settings-row">
+          <div class="sr-label">Import</div>
+          <button class="btn btn-secondary btn-block" onclick="document.getElementById('import-file').click()">⬆️ JSON Se Import Karo</button>
+          <input type="file" id="import-file" accept="application/json" style="display:none" onchange="importData(this.files[0])">
+        </div>
+      </div>
+
+      <div class="section-title">Danger Zone</div>
+      <div class="settings-group">
+        <div class="settings-row">
+          <button class="btn btn-danger-text btn-block" onclick="confirmResetAll()">🗑️ Sara Data Delete Karo</button>
+        </div>
+      </div>
+
+      <div style="text-align:center;color:var(--ink-soft);font-size:11.5px;margin-top:18px;padding-bottom:10px">
+        Nishika Khata Book · v1.0
+      </div>
+    </section>
+
+  </div>
+
+  <button class="fab" id="fab-add" onclick="openTxnModal({})">+</button>
+
+  <nav class="bottom-nav">
+    <button class="nav-btn active" data-tab="home" onclick="switchTab('home')"><span class="nav-icon">🏠</span>Home</button>
+    <button class="nav-btn" data-tab="sales" onclick="switchTab('sales')"><span class="nav-icon">🧾</span>Sales</button>
+    <button class="nav-btn" data-tab="settings" onclick="switchTab('settings')"><span class="nav-icon">⚙️</span>Settings</button>
+  </nav>
+
+  <!-- ============ MODAL: Add/Edit Party ============ -->
+  <div class="overlay" id="overlay-party" onclick="if(event.target===this) closePartyModal()">
+    <div class="sheet">
+      <button class="sheet-close" onclick="closePartyModal()">×</button>
+      <div class="sheet-handle"></div>
+      <div class="sheet-title" id="party-modal-title">Nayi Party</div>
+      <div style="height:14px"></div>
+      <form onsubmit="return savePartyForm(event)">
+        <div class="field">
+          <label>Party Ka Naam *</label>
+          <input type="text" id="pf-name" required placeholder="Jaise: Sharma Textiles">
+        </div>
+        <div class="field">
+          <label>Mobile Number (WhatsApp ke liye)</label>
+          <input type="tel" id="pf-mobile" placeholder="10 digit number" maxlength="13">
+        </div>
+        <div class="field" id="pf-opening-wrap">
+          <label>Opening Balance (agar pehle se udhaar hai)</label>
+          <input type="number" id="pf-opening" placeholder="0" step="0.01">
+        </div>
+        <div class="field">
+          <label>Note / Address (optional)</label>
+          <textarea id="pf-note" placeholder="Koi note..."></textarea>
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">Save Karo</button>
+        <button type="button" class="btn btn-danger-text btn-block" id="pf-delete-btn" style="display:none;margin-top:8px" onclick="deleteCurrentParty()">Party Delete Karo</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============ MODAL: Add/Edit Transaction ============ -->
+  <div class="overlay" id="overlay-txn" onclick="if(event.target===this) closeTxnModal()">
+    <div class="sheet">
+      <button class="sheet-close" onclick="closeTxnModal()">×</button>
+      <div class="sheet-handle"></div>
+      <div class="sheet-title" id="txn-modal-title">Nayi Entry</div>
+      <div style="height:14px"></div>
+      <form onsubmit="return saveTxnForm(event)">
+        <div class="type-toggle">
+          <div class="type-opt sel-sale" id="type-opt-sale" onclick="setTxnType('sale')">🧾 Sale</div>
+          <div class="type-opt sel-payment" id="type-opt-payment" onclick="setTxnType('payment')">💵 Jama</div>
+          <div class="type-opt sel-return" id="type-opt-return" onclick="setTxnType('return')">↩️ Return</div>
+        </div>
+
+        <div class="field" id="tf-party-wrap">
+          <label>Party *</label>
+          <input type="text" id="tf-party-search" placeholder="Party dhundo ya naya naam likho" autocomplete="off" oninput="renderPartyPicker()" onfocus="renderPartyPicker()">
+          <div class="party-pick-list" id="party-pick-list" style="display:none"></div>
+          <input type="hidden" id="tf-party-id">
+        </div>
+
+        <div class="field">
+          <label>Date *</label>
+          <input type="date" id="tf-date" required>
+        </div>
+        <div class="field">
+          <label>Amount (₹) *</label>
+          <input type="number" id="tf-amount" required min="0.01" step="0.01" placeholder="0.00" inputmode="decimal">
+        </div>
+        <div class="field">
+          <label id="tf-note-label">Note (optional)</label>
+          <input type="text" id="tf-note" placeholder="Bill no. / item / reason...">
+        </div>
+
+        <button type="submit" class="btn btn-primary btn-block">Save Karo</button>
+        <button type="button" class="btn btn-danger-text btn-block" id="tf-delete-btn" style="display:none;margin-top:8px" onclick="deleteCurrentTxn()">Entry Delete Karo</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============ MODAL: WhatsApp preview ============ -->
+  <div class="overlay" id="overlay-whatsapp" onclick="if(event.target===this) closeWhatsAppModal()">
+    <div class="sheet">
+      <button class="sheet-close" onclick="closeWhatsAppModal()">×</button>
+      <div class="sheet-handle"></div>
+      <div class="sheet-title">WhatsApp Message</div>
+      <div style="height:10px"></div>
+      <div class="field">
+        <label>Message (chaahe to badal lo)</label>
+        <textarea id="wa-message" rows="7"></textarea>
+      </div>
+      <button class="btn btn-whatsapp btn-block" onclick="sendWhatsApp()">📲 WhatsApp Par Bhejo</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

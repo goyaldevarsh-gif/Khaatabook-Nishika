@@ -1,0 +1,759 @@
+/* =====================================================================
+   Nishika Khata Book — app.js
+   Data model:
+     party  { id, name, mobile, openingBalance, note, createdAt }
+     txn    { id, partyId, date (YYYY-MM-DD), type: sale|payment|return,
+               amount, note, createdAt }
+   type effect on balance (balance = amount party owes the firm):
+     sale    -> +amount (increases due)
+     payment -> -amount (cash received, reduces due)
+     return  -> -amount (goods returned, reduces due)
+   ===================================================================== */
+
+const LS_PARTIES  = 'nk_parties';
+const LS_TXNS     = 'nk_txns';
+const LS_SETTINGS = 'nk_settings';
+
+let parties = [];
+let txns = [];
+let settings = { firmName: 'Nishika Creation', ownerName: 'Divyansh Goyal' };
+
+let currentTab = 'home';
+let selectedPartyId = null;
+let salesRange = 'today';
+
+let editingPartyId = null;
+let editingTxnId = null;
+let currentTxnType = 'sale';
+let lockedTxnPartyId = null;
+let resumeTxnDraft = null;
+let currentWaPartyId = null;
+
+/* ---------------- persistence ---------------- */
+function loadAll(){
+  try{ parties = JSON.parse(localStorage.getItem(LS_PARTIES)) || []; }catch(e){ parties = []; }
+  try{ txns = JSON.parse(localStorage.getItem(LS_TXNS)) || []; }catch(e){ txns = []; }
+  try{
+    const s = JSON.parse(localStorage.getItem(LS_SETTINGS));
+    if(s) settings = Object.assign(settings, s);
+  }catch(e){}
+}
+function saveParties(){ localStorage.setItem(LS_PARTIES, JSON.stringify(parties)); }
+function saveTxns(){ localStorage.setItem(LS_TXNS, JSON.stringify(txns)); }
+function saveSettings(){ localStorage.setItem(LS_SETTINGS, JSON.stringify(settings)); }
+
+/* ---------------- utils ---------------- */
+function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,8); }
+function todayISO(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function formatCurrency(n){
+  n = Math.round((Number(n)||0)*100)/100;
+  const opts = { maximumFractionDigits: 2, minimumFractionDigits: (n%1!==0)?2:0 };
+  return '₹' + n.toLocaleString('en-IN', opts);
+}
+function formatDate(iso){
+  const d = new Date(iso+'T00:00:00');
+  return d.toLocaleDateString('en-IN', { day:'2-digit', month:'short', year:'numeric' });
+}
+function formatDayLabel(iso){
+  const d = new Date(iso+'T00:00:00');
+  const today = todayISO();
+  const y = new Date(); y.setDate(y.getDate()-1);
+  const yISO = y.getFullYear()+'-'+String(y.getMonth()+1).padStart(2,'0')+'-'+String(y.getDate()).padStart(2,'0');
+  if(iso===today) return 'Aaj · ' + d.toLocaleDateString('en-IN',{day:'2-digit',month:'short'});
+  if(iso===yISO) return 'Kal · ' + d.toLocaleDateString('en-IN',{day:'2-digit',month:'short'});
+  return d.toLocaleDateString('en-IN', { weekday:'short', day:'2-digit', month:'short', year:'numeric' });
+}
+function toast(msg){
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toast._tm);
+  toast._tm = setTimeout(()=>t.classList.remove('show'), 2200);
+}
+function escapeHtml(s){
+  return String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function initials(name){
+  const parts = (name||'').trim().split(/\s+/);
+  if(parts.length===0 || !parts[0]) return '?';
+  return (parts[0][0] + (parts[1]?parts[1][0]:'')).toUpperCase();
+}
+function cleanMobile(m){
+  let digits = (m||'').replace(/\D/g,'');
+  if(digits.length===11 && digits.startsWith('0')) digits = digits.slice(1);
+  if(digits.length===10) digits = '91'+digits;
+  if(digits.length===12 && digits.startsWith('91')) return digits;
+  if(digits.length===13 && digits.startsWith('091')) return digits.slice(1);
+  return digits; // may be incomplete/invalid; caller checks length
+}
+
+/* ---------------- balance calc ---------------- */
+function getPartyTxns(partyId){
+  return txns.filter(t=>t.partyId===partyId).sort((a,b)=>{
+    if(a.date!==b.date) return a.date<b.date? -1:1;
+    return a.createdAt-b.createdAt;
+  });
+}
+function computeBalance(partyId){
+  const party = parties.find(p=>p.id===partyId);
+  if(!party) return 0;
+  let bal = Number(party.openingBalance)||0;
+  getPartyTxns(partyId).forEach(t=>{
+    if(t.type==='sale') bal += Number(t.amount);
+    else bal -= Number(t.amount);
+  });
+  return Math.round(bal*100)/100;
+}
+function balanceClass(bal){ return bal>0.004 ? 'due' : (bal<-0.004 ? 'advance' : 'clear'); }
+function balanceTag(bal){ return bal>0.004 ? 'Baaki' : (bal<-0.004 ? 'Advance' : 'Clear'); }
+
+/* ---------------- tabs / navigation ---------------- */
+function switchTab(tab){
+  currentTab = tab;
+  document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
+  document.getElementById('view-'+tab).classList.add('active');
+  document.querySelectorAll('.nav-btn').forEach(b=>b.classList.toggle('active', b.dataset.tab===tab));
+  document.getElementById('fab-add').style.display = (tab==='settings') ? 'none' : 'flex';
+  if(tab==='home') renderHome();
+  if(tab==='sales') renderSales();
+  if(tab==='settings') renderSettingsView();
+  document.getElementById('views').scrollTop = 0;
+}
+function openKhata(partyId){
+  selectedPartyId = partyId;
+  document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
+  document.getElementById('view-khata').classList.add('active');
+  document.querySelectorAll('.nav-btn').forEach(b=>b.classList.remove('active'));
+  renderKhata();
+  document.getElementById('views').scrollTop = 0;
+}
+function backToHome(){ selectedPartyId=null; switchTab('home'); }
+
+/* ---------------- HOME ---------------- */
+function updateHeaderStats(){
+  const totalDue = parties.reduce((s,p)=> s + Math.max(0, computeBalance(p.id)), 0);
+  document.getElementById('stat-total-due').textContent = formatCurrency(totalDue);
+
+  const now = new Date();
+  const ym = now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
+  const monthCollection = txns.filter(t=>t.type==='payment' && t.date.startsWith(ym))
+    .reduce((s,t)=>s+Number(t.amount),0);
+  document.getElementById('stat-month-collection').textContent = formatCurrency(monthCollection);
+}
+function renderHome(){
+  updateHeaderStats();
+  renderPartyList();
+}
+function renderPartyList(){
+  const q = (document.getElementById('home-search').value||'').trim().toLowerCase();
+  let list = parties.filter(p=>{
+    if(!q) return true;
+    return p.name.toLowerCase().includes(q) || (p.mobile||'').includes(q);
+  });
+  list = list.map(p=>({p, bal: computeBalance(p.id)}))
+             .sort((a,b)=> b.bal - a.bal);
+
+  const el = document.getElementById('party-list');
+  if(list.length===0){
+    el.innerHTML = `<div class="empty-state">
+      <div class="es-icon">📒</div>
+      <div class="es-title">${q? 'Koi party nahi mili' : 'Abhi koi party nahi hai'}</div>
+      <div class="es-sub">${q? 'Naam ya number check karo.' : '"Nayi Party" button dabakar pehli party add karo.'}</div>
+    </div>`;
+    return;
+  }
+  el.innerHTML = list.map(({p,bal})=>`
+    <div class="party-card" onclick="openKhata('${p.id}')">
+      <div class="party-avatar">${escapeHtml(initials(p.name))}</div>
+      <div class="party-info">
+        <div class="p-name">${escapeHtml(p.name)}</div>
+        <div class="p-mobile">${p.mobile? escapeHtml(p.mobile) : 'Mobile nahi diya'}</div>
+      </div>
+      <div class="party-balance">
+        <div class="p-amt tabular ${balanceClass(bal)}">${formatCurrency(Math.abs(bal))}</div>
+        <div class="p-tag">${balanceTag(bal)}</div>
+      </div>
+    </div>
+  `).join('');
+}
+
+/* ---------------- KHATA (party detail) ---------------- */
+function renderKhata(){
+  const party = parties.find(p=>p.id===selectedPartyId);
+  if(!party){ backToHome(); return; }
+  const bal = computeBalance(party.id);
+  document.getElementById('khata-header').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:flex-start">
+      <div>
+        <div class="kh-name">${escapeHtml(party.name)}</div>
+        <div class="kh-mobile">${party.mobile? escapeHtml(party.mobile) : 'Mobile nahi diya'}</div>
+      </div>
+      <button class="btn btn-ghost" style="padding:6px" onclick="openPartyModal('${party.id}')">✏️</button>
+    </div>
+    <div class="kh-balance-row">
+      <div>
+        <div class="kh-balance-label">${balanceTag(bal)} Hai</div>
+        <div class="kh-balance tabular ${balanceClass(bal)}">${formatCurrency(Math.abs(bal))}</div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:7px;align-items:flex-end">
+        <button class="btn btn-whatsapp" onclick="openWhatsAppModal('${party.id}')">📲 WhatsApp</button>
+        <button class="btn btn-ghost" style="padding:4px 2px;font-size:12px" onclick="exportPartyPDF('${party.id}')">📄 PDF Statement</button>
+      </div>
+    </div>
+  `;
+
+  const list = getPartyTxns(party.id);
+  const ledgerEl = document.getElementById('khata-ledger');
+  if(list.length===0){
+    ledgerEl.innerHTML = `<div class="empty-state">
+      <div class="es-icon">🧾</div>
+      <div class="es-title">Koi entry nahi hai</div>
+      <div class="es-sub">Upar se Sale, Jama ya Return add karo.</div>
+    </div>`;
+    return;
+  }
+  let running = Number(party.openingBalance)||0;
+  const rows = [];
+  if(party.openingBalance){
+    rows.push(`<div class="ledger-row" style="opacity:0.75">
+      <div class="ledger-badge" style="background:var(--paper-dim);color:var(--ink-soft)">🏁</div>
+      <div class="ledger-mid"><div class="lr-title">Opening Balance</div></div>
+      <div class="ledger-right">
+        <div class="lr-amt tabular">${formatCurrency(Math.abs(party.openingBalance))}</div>
+        <div class="lr-bal tabular">Bal: ${formatCurrency(Math.abs(running))}</div>
+      </div>
+    </div>`);
+  }
+  let lastDay = null;
+  list.forEach(t=>{
+    if(t.type==='sale') running += Number(t.amount); else running -= Number(t.amount);
+    if(t.date!==lastDay){ rows.push(`<div class="ledger-date-label">${formatDayLabel(t.date)}</div>`); lastDay=t.date; }
+    const badgeIcon = t.type==='sale' ? '🧾' : (t.type==='payment' ? '💵' : '↩️');
+    const titleMap = { sale:'Sale', payment:'Cash Jama', return:'Goods Return' };
+    const sign = t.type==='sale' ? 'plus' : 'minus';
+    rows.push(`
+      <div class="ledger-row" onclick="openTxnModal({editId:'${t.id}'})">
+        <div class="ledger-badge ${t.type}">${badgeIcon}</div>
+        <div class="ledger-mid">
+          <div class="lr-title">${titleMap[t.type]}</div>
+          <div class="lr-sub">${t.note? escapeHtml(t.note) : formatDate(t.date)}</div>
+        </div>
+        <div class="ledger-right">
+          <div class="lr-amt tabular ${sign}">${sign==='plus'?'+':'−'}${formatCurrency(t.amount)}</div>
+          <div class="lr-bal tabular">Bal: ${formatCurrency(Math.abs(running))}</div>
+        </div>
+      </div>
+    `);
+  });
+  ledgerEl.innerHTML = rows.join('');
+}
+
+/* ---------------- SALES (all parties, date filtered) ---------------- */
+function setSalesRange(range){
+  salesRange = range;
+  document.querySelectorAll('#sales-range-chips .chip').forEach(c=>c.classList.toggle('active', c.dataset.range===range));
+  renderSales();
+}
+function inSalesRange(dateStr){
+  const today = todayISO();
+  if(salesRange==='today') return dateStr===today;
+  if(salesRange==='all') return true;
+  const d = new Date(dateStr+'T00:00:00');
+  const now = new Date();
+  if(salesRange==='week'){
+    const cutoff = new Date(); cutoff.setDate(cutoff.getDate()-6);
+    return d >= new Date(cutoff.toDateString());
+  }
+  if(salesRange==='month'){
+    return d.getFullYear()===now.getFullYear() && d.getMonth()===now.getMonth();
+  }
+  return true;
+}
+function renderSales(){
+  const sales = txns.filter(t=>t.type==='sale' && inSalesRange(t.date))
+                     .sort((a,b)=> a.date===b.date ? b.createdAt-a.createdAt : (a.date<b.date?1:-1));
+  const total = sales.reduce((s,t)=>s+Number(t.amount),0);
+  document.getElementById('sales-range-total').textContent = formatCurrency(total);
+
+  const el = document.getElementById('sales-list');
+  if(sales.length===0){
+    el.innerHTML = `<div class="empty-state">
+      <div class="es-icon">🧾</div>
+      <div class="es-title">Is period mein koi sale nahi</div>
+      <div class="es-sub">Home se "Nayi Sale" dabakar entry add karo.</div>
+    </div>`;
+    return;
+  }
+  let lastDay = null;
+  const rows = [];
+  sales.forEach(t=>{
+    const party = parties.find(p=>p.id===t.partyId);
+    if(t.date!==lastDay){
+      const dayTotal = sales.filter(x=>x.date===t.date).reduce((s,x)=>s+Number(x.amount),0);
+      rows.push(`<div class="ledger-date-label" style="display:flex;justify-content:space-between;align-items:center">
+        <span>${formatDayLabel(t.date)}</span><span class="day-total tabular">${formatCurrency(dayTotal)}</span>
+      </div>`);
+      lastDay = t.date;
+    }
+    rows.push(`
+      <div class="ledger-row" onclick="openTxnModal({editId:'${t.id}'})">
+        <div class="ledger-badge sale">🧾</div>
+        <div class="ledger-mid">
+          <div class="lr-title">${party? escapeHtml(party.name) : 'Party Deleted'}</div>
+          <div class="lr-sub">${t.note? escapeHtml(t.note) : 'Sale entry'}</div>
+        </div>
+        <div class="ledger-right">
+          <div class="lr-amt tabular plus">${formatCurrency(t.amount)}</div>
+        </div>
+      </div>
+    `);
+  });
+  el.innerHTML = rows.join('');
+}
+
+/* ---------------- PARTY MODAL ---------------- */
+function openPartyModal(partyId){
+  editingPartyId = partyId || null;
+  const overlay = document.getElementById('overlay-party');
+  document.getElementById('party-modal-title').textContent = editingPartyId? 'Party Edit Karo' : 'Nayi Party';
+  document.getElementById('pf-delete-btn').style.display = editingPartyId? 'block' : 'none';
+  if(editingPartyId){
+    const p = parties.find(x=>x.id===editingPartyId);
+    document.getElementById('pf-name').value = p.name;
+    document.getElementById('pf-mobile').value = p.mobile||'';
+    document.getElementById('pf-opening').value = p.openingBalance||'';
+    document.getElementById('pf-note').value = p.note||'';
+  } else {
+    document.getElementById('pf-name').value = resumeTxnDraft && resumeTxnDraft._newPartyName ? resumeTxnDraft._newPartyName : '';
+    document.getElementById('pf-mobile').value = '';
+    document.getElementById('pf-opening').value = '';
+    document.getElementById('pf-note').value = '';
+  }
+  overlay.classList.add('open');
+  setTimeout(()=>document.getElementById('pf-name').focus(), 200);
+}
+function closePartyModal(){
+  document.getElementById('overlay-party').classList.remove('open');
+  editingPartyId = null;
+}
+function savePartyForm(e){
+  e.preventDefault();
+  const name = document.getElementById('pf-name').value.trim();
+  const mobile = document.getElementById('pf-mobile').value.trim();
+  const opening = parseFloat(document.getElementById('pf-opening').value) || 0;
+  const note = document.getElementById('pf-note').value.trim();
+  if(!name){ toast('Party ka naam likho'); return false; }
+
+  let party;
+  if(editingPartyId){
+    party = parties.find(p=>p.id===editingPartyId);
+    party.name = name; party.mobile = mobile; party.openingBalance = opening; party.note = note;
+  } else {
+    party = { id: uid(), name, mobile, openingBalance: opening, note, createdAt: Date.now() };
+    parties.push(party);
+  }
+  saveParties();
+  closePartyModal();
+  toast('Party save ho gayi ✓');
+
+  updateHeaderStats();
+  if(resumeTxnDraft){
+    const draft = resumeTxnDraft; resumeTxnDraft = null;
+    openTxnModal(Object.assign({}, draft, { partyId: party.id, _restoring:true }));
+  } else {
+    if(currentTab==='home') renderPartyList();
+    if(document.getElementById('view-khata').classList.contains('active')) renderKhata();
+  }
+  return false;
+}
+function deleteCurrentParty(){
+  if(!editingPartyId) return;
+  if(!confirm('Yeh party aur iski saari entries delete ho jayengi. Pakka?')) return;
+  txns = txns.filter(t=>t.partyId!==editingPartyId);
+  parties = parties.filter(p=>p.id!==editingPartyId);
+  saveParties(); saveTxns();
+  closePartyModal();
+  toast('Party delete ho gayi');
+  backToHome();
+}
+
+/* ---------------- TXN MODAL ---------------- */
+function setTxnType(type){
+  currentTxnType = type;
+  ['sale','payment','return'].forEach(t=>{
+    document.getElementById('type-opt-'+t).classList.toggle('active', t===type);
+  });
+  const labels = { sale:'Bill No. / Item (optional)', payment:'Note (optional)', return:'Item / Reason (optional)' };
+  document.getElementById('tf-note-label').textContent = labels[type];
+}
+function openTxnModal(opts){
+  opts = opts || {};
+  editingTxnId = opts.editId || null;
+  lockedTxnPartyId = null;
+
+  const partyWrap = document.getElementById('tf-party-wrap');
+  const deleteBtn = document.getElementById('tf-delete-btn');
+  document.getElementById('party-pick-list').style.display = 'none';
+
+  if(editingTxnId){
+    const t = txns.find(x=>x.id===editingTxnId);
+    if(!t){ return; }
+    document.getElementById('txn-modal-title').textContent = 'Entry Edit Karo';
+    setTxnType(t.type);
+    lockedTxnPartyId = t.partyId;
+    const p = parties.find(pp=>pp.id===t.partyId);
+    document.getElementById('tf-party-search').value = p? p.name : 'Party Deleted';
+    document.getElementById('tf-party-search').disabled = true;
+    document.getElementById('tf-party-id').value = t.partyId;
+    document.getElementById('tf-date').value = t.date;
+    document.getElementById('tf-amount').value = t.amount;
+    document.getElementById('tf-note').value = t.note || '';
+    deleteBtn.style.display = 'block';
+  } else {
+    document.getElementById('txn-modal-title').textContent = 'Nayi Entry';
+    setTxnType(opts.type || 'sale');
+    deleteBtn.style.display = 'none';
+    document.getElementById('tf-party-search').disabled = false;
+
+    if(opts._restoring){
+      document.getElementById('tf-date').value = opts.date || todayISO();
+      document.getElementById('tf-amount').value = opts.amount || '';
+      document.getElementById('tf-note').value = opts.note || '';
+    } else {
+      document.getElementById('tf-date').value = todayISO();
+      document.getElementById('tf-amount').value = '';
+      document.getElementById('tf-note').value = '';
+    }
+
+    const preselectId = opts.partyId || null;
+    if(preselectId){
+      lockedTxnPartyId = preselectId;
+      const p = parties.find(pp=>pp.id===preselectId);
+      document.getElementById('tf-party-search').value = p? p.name : '';
+      document.getElementById('tf-party-search').disabled = true;
+      document.getElementById('tf-party-id').value = preselectId;
+    } else {
+      document.getElementById('tf-party-search').value = '';
+      document.getElementById('tf-party-id').value = '';
+    }
+  }
+  document.getElementById('overlay-txn').classList.add('open');
+}
+function closeTxnModal(){
+  document.getElementById('overlay-txn').classList.remove('open');
+  editingTxnId = null;
+  document.getElementById('tf-party-search').disabled = false;
+}
+function renderPartyPicker(){
+  if(lockedTxnPartyId) return;
+  const q = document.getElementById('tf-party-search').value.trim().toLowerCase();
+  let matches = parties.filter(p=> !q || p.name.toLowerCase().includes(q) || (p.mobile||'').includes(q));
+  matches = matches.slice(0,8);
+  const exact = parties.some(p=>p.name.toLowerCase()===q);
+
+  let html = matches.map(p=>`
+    <div class="party-pick-item" onclick="selectPickedParty('${p.id}')">
+      ${escapeHtml(p.name)}<small>${p.mobile? escapeHtml(p.mobile) : 'Mobile nahi diya'} · ${balanceTag(computeBalance(p.id))}: ${formatCurrency(Math.abs(computeBalance(p.id)))}</small>
+    </div>
+  `).join('');
+  if(q && !exact){
+    html += `<div class="party-pick-item" style="color:var(--red);font-weight:600" onclick="addNewPartyFromTxn()">+ "${escapeHtml(q)}" ko nayi party banao</div>`;
+  }
+  const list = document.getElementById('party-pick-list');
+  list.innerHTML = html || '<div class="party-pick-item" style="color:var(--ink-soft)">Koi party nahi</div>';
+  list.style.display = 'block';
+}
+function selectPickedParty(id){
+  const p = parties.find(x=>x.id===id);
+  document.getElementById('tf-party-search').value = p.name;
+  document.getElementById('tf-party-id').value = id;
+  document.getElementById('party-pick-list').style.display = 'none';
+}
+function addNewPartyFromTxn(){
+  const q = document.getElementById('tf-party-search').value.trim();
+  resumeTxnDraft = {
+    type: currentTxnType,
+    date: document.getElementById('tf-date').value || todayISO(),
+    amount: document.getElementById('tf-amount').value,
+    note: document.getElementById('tf-note').value,
+    _newPartyName: q
+  };
+  closeTxnModal();
+  openPartyModal();
+}
+function saveTxnForm(e){
+  e.preventDefault();
+  const partyId = document.getElementById('tf-party-id').value;
+  const date = document.getElementById('tf-date').value;
+  const amount = parseFloat(document.getElementById('tf-amount').value);
+  const note = document.getElementById('tf-note').value.trim();
+
+  if(!partyId){ toast('Pehle party chuno'); return false; }
+  if(!date){ toast('Date daalo'); return false; }
+  if(!amount || amount<=0){ toast('Sahi amount daalo'); return false; }
+
+  if(editingTxnId){
+    const t = txns.find(x=>x.id===editingTxnId);
+    t.type = currentTxnType; t.date = date; t.amount = amount; t.note = note;
+  } else {
+    txns.push({ id: uid(), partyId, date, type: currentTxnType, amount, note, createdAt: Date.now() });
+  }
+  saveTxns();
+  closeTxnModal();
+  toast('Entry save ho gayi ✓');
+  refreshCurrentView();
+  return false;
+}
+function deleteCurrentTxn(){
+  if(!editingTxnId) return;
+  if(!confirm('Yeh entry delete karni hai?')) return;
+  txns = txns.filter(t=>t.id!==editingTxnId);
+  saveTxns();
+  closeTxnModal();
+  toast('Entry delete ho gayi');
+  refreshCurrentView();
+}
+function refreshCurrentView(){
+  updateHeaderStats();
+  if(document.getElementById('view-khata').classList.contains('active')) renderKhata();
+  else if(currentTab==='home') renderPartyList();
+  else if(currentTab==='sales') renderSales();
+}
+
+/* ---------------- WHATSAPP ---------------- */
+function openWhatsAppModal(partyId){
+  const party = parties.find(p=>p.id===partyId);
+  if(!party) return;
+  currentWaPartyId = partyId;
+  const bal = computeBalance(partyId);
+  let msg;
+  if(bal>0.004){
+    msg = `Namaste ${party.name} ji,\n\n*${settings.firmName}*\nAapka balance: *${formatCurrency(bal)}* baaki hai (as on ${formatDate(todayISO())}).\n\nKripya jald bhugtan kar dijiye.\nDhanyawad\n- ${settings.ownerName}`;
+  } else if(bal<-0.004){
+    msg = `Namaste ${party.name} ji,\n\n*${settings.firmName}*\nAapke khaate mein *${formatCurrency(Math.abs(bal))}* advance hai.\n\nDhanyawad\n- ${settings.ownerName}`;
+  } else {
+    msg = `Namaste ${party.name} ji,\n\n*${settings.firmName}*\nAapka khaata clear hai, koi balance baaki nahi hai.\n\nDhanyawad\n- ${settings.ownerName}`;
+  }
+  document.getElementById('wa-message').value = msg;
+  document.getElementById('overlay-whatsapp').classList.add('open');
+}
+function closeWhatsAppModal(){ document.getElementById('overlay-whatsapp').classList.remove('open'); }
+function sendWhatsApp(){
+  const party = parties.find(p=>p.id===currentWaPartyId);
+  if(!party) return;
+  const clean = cleanMobile(party.mobile);
+  if(clean.length!==12){
+    toast('Sahi mobile number nahi hai — party edit karke check karo');
+    return;
+  }
+  const text = document.getElementById('wa-message').value;
+  const url = `https://wa.me/${clean}?text=${encodeURIComponent(text)}`;
+  window.open(url, '_blank');
+  closeWhatsAppModal();
+}
+
+/* ---------------- PDF EXPORT ---------------- */
+function formatCurrencyPDF(n){
+  n = Math.round((Number(n)||0)*100)/100;
+  const opts = { maximumFractionDigits: 2, minimumFractionDigits: (n%1!==0)?2:0 };
+  return 'Rs. ' + n.toLocaleString('en-IN', opts);
+}
+function pdfHeader(doc, title){
+  doc.setFont('helvetica','bold');
+  doc.setFontSize(16);
+  doc.setTextColor(166,36,60);
+  doc.text(settings.firmName || 'Nishika Creation', 14, 18);
+  doc.setFontSize(10);
+  doc.setTextColor(90,79,69);
+  doc.setFont('helvetica','normal');
+  doc.text(settings.ownerName ? (settings.ownerName + ' - Khata Book') : 'Khata Book', 14, 24);
+  doc.setDrawColor(176,141,63);
+  doc.setLineWidth(0.6);
+  doc.line(14, 28, 196, 28);
+  doc.setFontSize(12);
+  doc.setTextColor(26,20,16);
+  doc.setFont('helvetica','bold');
+  doc.text(title, 14, 37);
+  doc.setFont('helvetica','normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(90,79,69);
+  doc.text('Generated: ' + formatDate(todayISO()), 14, 42);
+}
+function ledgerRowsFor(party){
+  let running = Number(party.openingBalance)||0;
+  const body = [];
+  if(party.openingBalance){
+    body.push(['-', 'Opening Balance', '-', '-', formatCurrencyPDF(running)]);
+  }
+  const titleMap = { sale:'Sale', payment:'Cash Jama', return:'Goods Return' };
+  getPartyTxns(party.id).forEach(t=>{
+    if(t.type==='sale') running += Number(t.amount); else running -= Number(t.amount);
+    const debit = t.type==='sale' ? formatCurrencyPDF(t.amount) : '-';
+    const credit = t.type!=='sale' ? formatCurrencyPDF(t.amount) : '-';
+    const label = t.note ? `${titleMap[t.type]} - ${t.note}` : titleMap[t.type];
+    body.push([formatDate(t.date), label, debit, credit, formatCurrencyPDF(running)]);
+  });
+  return body;
+}
+function exportAllPartiesPDF(){
+  if(!window.jspdf){ toast('PDF library load nahi hui — internet check karo'); return; }
+  if(parties.length===0){ toast('Pehle koi party add karo'); return; }
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF();
+  pdfHeader(doc, 'Khata Report - Sabhi Parties');
+
+  const totalDue = parties.reduce((s,p)=> s + Math.max(0, computeBalance(p.id)), 0);
+  doc.setFontSize(9.5);
+  doc.setTextColor(26,20,16);
+  doc.text(`Total Parties: ${parties.length}      Total Udhaar: ${formatCurrencyPDF(totalDue)}`, 14, 49);
+
+  const sorted = parties.map(p=>({p, bal:computeBalance(p.id)})).sort((a,b)=>b.bal-a.bal);
+  const summaryRows = sorted.map(({p,bal})=>[p.name, p.mobile||'-', balanceTag(bal), formatCurrencyPDF(Math.abs(bal))]);
+
+  doc.autoTable({
+    startY: 55,
+    head: [['Party','Mobile','Status','Balance']],
+    body: summaryRows,
+    theme: 'grid',
+    headStyles: { fillColor:[166,36,60], textColor:255, fontStyle:'bold' },
+    styles: { fontSize:9, cellPadding:3 },
+    columnStyles: { 3: { halign:'right' } }
+  });
+
+  let y = doc.lastAutoTable.finalY + 12;
+  sorted.forEach(({p}) => {
+    const body = ledgerRowsFor(p);
+    if(body.length===0) return;
+    if(y > 255){ doc.addPage(); y = 20; }
+    doc.setFontSize(11);
+    doc.setFont('helvetica','bold');
+    doc.setTextColor(166,36,60);
+    doc.text(p.name + (p.mobile? ' (' + p.mobile + ')' : ''), 14, y);
+    y += 5;
+    doc.autoTable({
+      startY: y,
+      head: [['Date','Details','Debit','Credit','Balance']],
+      body,
+      theme: 'striped',
+      headStyles: { fillColor:[176,141,63], textColor:255, fontSize:8 },
+      styles: { fontSize:8, cellPadding:2.5 },
+      columnStyles: { 2:{halign:'right'}, 3:{halign:'right'}, 4:{halign:'right'} },
+      margin: { left:14, right:14 }
+    });
+    y = doc.lastAutoTable.finalY + 12;
+  });
+
+  doc.save(`nishika-khata-report-${todayISO()}.pdf`);
+  toast('PDF ban gaya ✓');
+}
+function exportPartyPDF(partyId){
+  if(!window.jspdf){ toast('PDF library load nahi hui — internet check karo'); return; }
+  const party = parties.find(p=>p.id===partyId);
+  if(!party) return;
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF();
+  pdfHeader(doc, 'Khata Statement');
+
+  const bal = computeBalance(party.id);
+  doc.setFontSize(12.5);
+  doc.setFont('helvetica','bold');
+  doc.setTextColor(26,20,16);
+  doc.text(party.name, 14, 52);
+  doc.setFont('helvetica','normal');
+  doc.setFontSize(9);
+  doc.setTextColor(90,79,69);
+  if(party.mobile) doc.text('Mobile: ' + party.mobile, 14, 58);
+  doc.setFontSize(11.5);
+  doc.setFont('helvetica','bold');
+  const c = bal>0.004 ? [166,36,60] : (bal<-0.004 ? [31,122,77] : [90,79,69]);
+  doc.setTextColor(c[0],c[1],c[2]);
+  doc.text(`${balanceTag(bal)}: ${formatCurrencyPDF(Math.abs(bal))}`, 14, 66);
+
+  doc.autoTable({
+    startY: 74,
+    head: [['Date','Details','Debit','Credit','Balance']],
+    body: ledgerRowsFor(party),
+    theme: 'grid',
+    headStyles: { fillColor:[166,36,60], textColor:255 },
+    styles: { fontSize:9, cellPadding:3 },
+    columnStyles: { 2:{halign:'right'}, 3:{halign:'right'}, 4:{halign:'right'} }
+  });
+
+  doc.save(`${party.name.replace(/[^a-z0-9]+/gi,'-')}-khata-${todayISO()}.pdf`);
+  toast('PDF ban gaya ✓');
+}
+
+/* ---------------- SETTINGS ---------------- */
+function renderSettingsView(){
+  document.getElementById('set-firm-name').value = settings.firmName;
+  document.getElementById('set-owner-name').value = settings.ownerName;
+}
+function saveSettingsLive(){
+  settings.firmName = document.getElementById('set-firm-name').value.trim() || 'Nishika Creation';
+  settings.ownerName = document.getElementById('set-owner-name').value.trim() || '';
+  saveSettings();
+  updateHeaderBranding();
+}
+function updateHeaderBranding(){
+  document.getElementById('hdr-firm-name').textContent = settings.firmName;
+  document.getElementById('hdr-firm-sub').textContent = settings.ownerName ? settings.ownerName + ' · Khata Book' : 'Khata Book';
+}
+
+/* ---------------- EXPORT / IMPORT ---------------- */
+function exportData(){
+  const data = { exportedAt: new Date().toISOString(), parties, txns, settings };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type:'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const stamp = todayISO();
+  a.href = url; a.download = `nishika-khata-backup-${stamp}.json`;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  toast('Export ho gaya ✓');
+}
+function importData(file){
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = function(e){
+    try{
+      const data = JSON.parse(e.target.result);
+      if(!Array.isArray(data.parties) || !Array.isArray(data.txns)){
+        toast('Yeh file sahi format mein nahi hai');
+        return;
+      }
+      if(!confirm('Yeh purana sara data replace kar dega (parties, entries, settings). Continue karein?')) return;
+      parties = data.parties;
+      txns = data.txns;
+      if(data.settings) settings = Object.assign(settings, data.settings);
+      saveParties(); saveTxns(); saveSettings();
+      updateHeaderBranding();
+      switchTab('home');
+      toast('Import ho gaya ✓');
+    }catch(err){
+      toast('File padhne mein error aayi');
+    }
+    document.getElementById('import-file').value = '';
+  };
+  reader.readAsText(file);
+}
+function confirmResetAll(){
+  if(!confirm('Sari parties aur entries hamesha ke liye delete ho jayengi. Pakka karna hai?')) return;
+  if(!confirm('Ek baar aur confirm karo — yeh wapas nahi ho sakta.')) return;
+  parties = []; txns = [];
+  saveParties(); saveTxns();
+  toast('Sara data delete ho gaya');
+  switchTab('home');
+}
+
+/* ---------------- init ---------------- */
+function init(){
+  loadAll();
+  updateHeaderBranding();
+  document.getElementById('tf-date').value = todayISO();
+  switchTab('home');
+
+  if('serviceWorker' in navigator){
+    navigator.serviceWorker.register('service-worker.js').catch(()=>{});
+  }
+}
+document.addEventListener('DOMContentLoaded', init);
