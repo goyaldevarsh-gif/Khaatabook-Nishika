@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nishika-khata-v3';
+const CACHE_NAME = 'nishika-khata-v4';
 const APP_SHELL = [
   './',
   './index.html',

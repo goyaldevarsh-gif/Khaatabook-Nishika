@@ -15,15 +15,18 @@ const LS_TXNS     = 'nk_txns';
 const LS_SETTINGS = 'nk_settings';
 const LS_CASH     = 'nk_cash_entries';
 const LS_ROKAD_ANCHOR = 'nk_rokad_anchor';
+const LS_STAFF    = 'nk_staff';
 
 let parties = [];
 let txns = [];
 let cashEntries = [];
 let rokadAnchor = null; // { date: 'YYYY-MM-DD', amount: number }
+let staff = []; // munim/staff who sometimes collect cash on the firm's behalf
 let settings = { firmName: 'Nishika Creation', ownerName: 'Divyansh Goyal' };
 
 let currentTab = 'home';
 let selectedPartyId = null;
+let selectedStaffId = null;
 let salesRange = 'today';
 let currentRokadDate = todayISO();
 
@@ -32,9 +35,13 @@ let editingTxnId = null;
 let currentTxnType = 'sale';
 let lockedTxnPartyId = null;
 let resumeTxnDraft = null;
+let resumeTxnDraftStaff = null;
 let currentWaPartyId = null;
+let currentStaffWaId = null;
 let editingCashId = null;
 let currentCashType = 'out';
+let currentCashFromStaffId = null;
+let editingStaffId = null;
 
 /* ---------------- persistence ---------------- */
 function loadAll(){
@@ -42,6 +49,7 @@ function loadAll(){
   try{ txns = JSON.parse(localStorage.getItem(LS_TXNS)) || []; }catch(e){ txns = []; }
   try{ cashEntries = JSON.parse(localStorage.getItem(LS_CASH)) || []; }catch(e){ cashEntries = []; }
   try{ rokadAnchor = JSON.parse(localStorage.getItem(LS_ROKAD_ANCHOR)) || null; }catch(e){ rokadAnchor = null; }
+  try{ staff = JSON.parse(localStorage.getItem(LS_STAFF)) || []; }catch(e){ staff = []; }
   try{
     const s = JSON.parse(localStorage.getItem(LS_SETTINGS));
     if(s) settings = Object.assign(settings, s);
@@ -52,6 +60,7 @@ function saveTxns(){ localStorage.setItem(LS_TXNS, JSON.stringify(txns)); }
 function saveSettings(){ localStorage.setItem(LS_SETTINGS, JSON.stringify(settings)); }
 function saveCashEntries(){ localStorage.setItem(LS_CASH, JSON.stringify(cashEntries)); }
 function saveRokadAnchor(){ localStorage.setItem(LS_ROKAD_ANCHOR, JSON.stringify(rokadAnchor)); }
+function saveStaff(){ localStorage.setItem(LS_STAFF, JSON.stringify(staff)); }
 
 /* ---------------- utils ---------------- */
 function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,8); }
@@ -137,6 +146,7 @@ function switchTab(tab){
   if(tab==='home') renderHome();
   if(tab==='sales') renderSales();
   if(tab==='rokad') renderRokad();
+  if(tab==='staff') renderStaffList();
   if(tab==='settings') renderSettingsView();
   document.getElementById('views').scrollTop = 0;
 }
@@ -252,12 +262,17 @@ function renderKhata(){
     const badgeIcon = t.type==='sale' ? '🧾' : (t.type==='payment' ? '💵' : '↩️');
     const titleMap = { sale:'Sale', payment:'Cash Jama', return:'Goods Return' };
     const sign = t.type==='sale' ? 'plus' : 'minus';
+    let subLabel = t.note ? escapeHtml(t.note) : formatDate(t.date);
+    if(t.type==='payment' && t.collectedBy){
+      const st = staff.find(s=>s.id===t.collectedBy);
+      if(st) subLabel += ' · via ' + escapeHtml(st.name);
+    }
     rows.push(`
       <div class="ledger-row" onclick="openTxnModal({editId:'${t.id}'})">
         <div class="ledger-badge ${t.type}">${badgeIcon}</div>
         <div class="ledger-mid">
           <div class="lr-title">${titleMap[t.type]}</div>
-          <div class="lr-sub">${t.note? escapeHtml(t.note) : formatDate(t.date)}</div>
+          <div class="lr-sub">${subLabel}</div>
         </div>
         <div class="ledger-right">
           <div class="lr-amt tabular ${sign}">${sign==='plus'?'+':'−'}${formatCurrency(t.amount)}</div>
@@ -406,13 +421,43 @@ function setTxnType(type){
   });
   const labels = { sale:'Bill No. / Item (optional)', payment:'Note (optional)', return:'Item / Reason (optional)' };
   document.getElementById('tf-note-label').textContent = labels[type];
+  const cbWrap = document.getElementById('tf-collectedby-wrap');
+  if(type==='payment'){
+    populateCollectedBySelect();
+    cbWrap.style.display = 'block';
+  } else {
+    cbWrap.style.display = 'none';
+    document.getElementById('tf-collected-by').value = '';
+  }
+}
+function populateCollectedBySelect(){
+  const sel = document.getElementById('tf-collected-by');
+  const current = sel.value;
+  let html = '<option value="">Dukaan / Khud (Seedha Cash)</option>';
+  staff.forEach(s=>{ html += `<option value="${s.id}">${escapeHtml(s.name)}</option>`; });
+  html += '<option value="__new_staff__">+ Naya Staff/Munim Add Karo</option>';
+  sel.innerHTML = html;
+  sel.value = [...sel.options].some(o=>o.value===current) ? current : '';
+}
+function handleCollectedByChange(){
+  const val = document.getElementById('tf-collected-by').value;
+  if(val === '__new_staff__'){
+    resumeTxnDraftStaff = {
+      type: currentTxnType,
+      partyId: document.getElementById('tf-party-id').value,
+      date: document.getElementById('tf-date').value || todayISO(),
+      amount: document.getElementById('tf-amount').value,
+      note: document.getElementById('tf-note').value
+    };
+    closeTxnModal();
+    openStaffModal();
+  }
 }
 function openTxnModal(opts){
   opts = opts || {};
   editingTxnId = opts.editId || null;
   lockedTxnPartyId = null;
 
-  const partyWrap = document.getElementById('tf-party-wrap');
   const deleteBtn = document.getElementById('tf-delete-btn');
   document.getElementById('party-pick-list').style.display = 'none';
 
@@ -430,6 +475,7 @@ function openTxnModal(opts){
     document.getElementById('tf-amount').value = t.amount;
     document.getElementById('tf-note').value = t.note || '';
     deleteBtn.style.display = 'block';
+    if(t.type==='payment') document.getElementById('tf-collected-by').value = t.collectedBy || '';
   } else {
     document.getElementById('txn-modal-title').textContent = 'Nayi Entry';
     setTxnType(opts.type || 'sale');
@@ -457,6 +503,8 @@ function openTxnModal(opts){
       document.getElementById('tf-party-search').value = '';
       document.getElementById('tf-party-id').value = '';
     }
+
+    if((opts.type||'sale')==='payment') document.getElementById('tf-collected-by').value = opts.collectedBy || '';
   }
   document.getElementById('overlay-txn').classList.add('open');
 }
@@ -497,6 +545,7 @@ function addNewPartyFromTxn(){
     date: document.getElementById('tf-date').value || todayISO(),
     amount: document.getElementById('tf-amount').value,
     note: document.getElementById('tf-note').value,
+    collectedBy: currentTxnType==='payment' ? (document.getElementById('tf-collected-by').value||'') : '',
     _newPartyName: q
   };
   closeTxnModal();
@@ -508,6 +557,7 @@ function saveTxnForm(e){
   const date = document.getElementById('tf-date').value;
   const amount = parseFloat(document.getElementById('tf-amount').value);
   const note = document.getElementById('tf-note').value.trim();
+  const collectedBy = (currentTxnType==='payment') ? (document.getElementById('tf-collected-by').value || null) : null;
 
   if(!partyId){ toast('Pehle party chuno'); return false; }
   if(!date){ toast('Date daalo'); return false; }
@@ -515,9 +565,9 @@ function saveTxnForm(e){
 
   if(editingTxnId){
     const t = txns.find(x=>x.id===editingTxnId);
-    t.type = currentTxnType; t.date = date; t.amount = amount; t.note = note;
+    t.type = currentTxnType; t.date = date; t.amount = amount; t.note = note; t.collectedBy = collectedBy;
   } else {
-    txns.push({ id: uid(), partyId, date, type: currentTxnType, amount, note, createdAt: Date.now() });
+    txns.push({ id: uid(), partyId, date, type: currentTxnType, amount, note, collectedBy, createdAt: Date.now() });
   }
   saveTxns();
   closeTxnModal();
@@ -537,14 +587,18 @@ function deleteCurrentTxn(){
 function refreshCurrentView(){
   updateHeaderStats();
   if(document.getElementById('view-khata').classList.contains('active')) renderKhata();
+  else if(document.getElementById('view-staff-khata').classList.contains('active')) renderStaffKhata();
   else if(currentTab==='home') renderPartyList();
   else if(currentTab==='sales') renderSales();
   else if(currentTab==='rokad') renderRokad();
+  else if(currentTab==='staff') renderStaffList();
 }
 
 /* ---------------- ROKAD (Cash Book) ---------------- */
 function allCashMovements(){
-  const auto = txns.filter(t=>t.type==='payment').map(t=>{
+  // Only payments collected directly by the shop count as immediate cash-in.
+  // Payments collected by staff/munim sit with them until a Settlement is recorded.
+  const auto = txns.filter(t=>t.type==='payment' && !t.collectedBy).map(t=>{
     const p = parties.find(pp=>pp.id===t.partyId);
     return { date:t.date, dir:'in', amount:Number(t.amount), source:'auto', txnId:t.id, partyId:t.partyId,
              label:'Cash Jama' + (p? ' - '+p.name : ''), sub:t.note||'', createdAt:t.createdAt };
@@ -679,6 +733,7 @@ function setCashType(type){
 function openCashModal(opts){
   opts = opts || {};
   editingCashId = opts.editId || null;
+  currentCashFromStaffId = opts.fromStaffId || null;
   const deleteBtn = document.getElementById('cf-delete-btn');
   if(editingCashId){
     const c = cashEntries.find(x=>x.id===editingCashId);
@@ -690,6 +745,15 @@ function openCashModal(opts){
     document.getElementById('cf-amount').value = c.amount;
     document.getElementById('cf-note').value = c.note || '';
     deleteBtn.style.display = 'block';
+  } else if(currentCashFromStaffId){
+    const st = staff.find(s=>s.id===currentCashFromStaffId);
+    document.getElementById('cash-modal-title').textContent = 'Settlement';
+    setCashType('in');
+    document.getElementById('cf-reason').value = st? ('Munim Se Mila - ' + st.name) : 'Munim Se Mila';
+    document.getElementById('cf-date').value = todayISO();
+    document.getElementById('cf-amount').value = '';
+    document.getElementById('cf-note').value = '';
+    deleteBtn.style.display = 'none';
   } else {
     document.getElementById('cash-modal-title').textContent = 'Cash Entry';
     setCashType('out');
@@ -704,6 +768,7 @@ function openCashModal(opts){
 function closeCashModal(){
   document.getElementById('overlay-cash').classList.remove('open');
   editingCashId = null;
+  currentCashFromStaffId = null;
 }
 function saveCashForm(e){
   e.preventDefault();
@@ -719,13 +784,14 @@ function saveCashForm(e){
     const c = cashEntries.find(x=>x.id===editingCashId);
     c.type=currentCashType; c.reason=reason; c.date=date; c.amount=amount; c.note=note;
   } else {
-    cashEntries.push({ id: uid(), type: currentCashType, reason, date, amount, note, createdAt: Date.now() });
+    const rec = { id: uid(), type: currentCashType, reason, date, amount, note, createdAt: Date.now() };
+    if(currentCashFromStaffId) rec.fromStaffId = currentCashFromStaffId;
+    cashEntries.push(rec);
   }
   saveCashEntries();
   closeCashModal();
   toast('Entry save ho gayi ✓');
-  if(currentTab==='rokad') renderRokad();
-  updateHeaderStats();
+  refreshCurrentView();
   return false;
 }
 function deleteCurrentCash(){
@@ -735,7 +801,7 @@ function deleteCurrentCash(){
   saveCashEntries();
   closeCashModal();
   toast('Entry delete ho gayi');
-  if(currentTab==='rokad') renderRokad();
+  refreshCurrentView();
 }
 
 /* ---------------- WHATSAPP ---------------- */
@@ -768,6 +834,234 @@ function sendWhatsApp(){
   const url = `https://wa.me/${clean}?text=${encodeURIComponent(text)}`;
   window.open(url, '_blank');
   closeWhatsAppModal();
+}
+
+/* ---------------- STAFF / MUNIM ----------------
+   A staff member (e.g. a munim) can be set as "collectedBy" on a payment
+   (Jama) entry when a customer pays them directly instead of the shop.
+   That cash sits with the staff (pending) until a Settlement is logged —
+   only then does it flow into Rokad as cash-in. */
+function getStaffCollectedTxns(staffId){
+  return txns.filter(t=>t.type==='payment' && t.collectedBy===staffId)
+    .sort((a,b)=> a.date===b.date ? a.createdAt-b.createdAt : (a.date<b.date?-1:1));
+}
+function getStaffSettledEntries(staffId){
+  return cashEntries.filter(c=>c.fromStaffId===staffId)
+    .sort((a,b)=> a.date===b.date ? a.createdAt-b.createdAt : (a.date<b.date?-1:1));
+}
+function computeStaffPending(staffId){
+  const s = staff.find(x=>x.id===staffId);
+  if(!s) return 0;
+  let bal = Number(s.openingPending)||0;
+  bal += getStaffCollectedTxns(staffId).reduce((sum,t)=>sum+Number(t.amount),0);
+  bal -= getStaffSettledEntries(staffId).reduce((sum,c)=>sum+Number(c.amount),0);
+  return Math.round(bal*100)/100;
+}
+function renderStaffList(){
+  const total = staff.reduce((s,x)=>s+Math.max(0,computeStaffPending(x.id)),0);
+  document.getElementById('staff-total-pending').textContent = formatCurrency(total);
+
+  const el = document.getElementById('staff-list');
+  if(staff.length===0){
+    el.innerHTML = `<div class="empty-state">
+      <div class="es-icon">🧑‍💼</div>
+      <div class="es-title">Abhi koi staff/munim add nahi hai</div>
+      <div class="es-sub">"Naya Staff" dabakar add karo — jab wo customer se cash collect kare, Jama entry mein "Kisne Collect Kiya" mein unka naam chun lena.</div>
+    </div>`;
+    return;
+  }
+  const sorted = staff.map(s=>({s, bal:computeStaffPending(s.id)})).sort((a,b)=>b.bal-a.bal);
+  el.innerHTML = sorted.map(({s,bal})=>`
+    <div class="party-card" onclick="openStaffKhata('${s.id}')">
+      <div class="party-avatar">${escapeHtml(initials(s.name))}</div>
+      <div class="party-info">
+        <div class="p-name">${escapeHtml(s.name)}</div>
+        <div class="p-mobile">${s.mobile? escapeHtml(s.mobile) : 'Mobile nahi diya'}</div>
+      </div>
+      <div class="party-balance">
+        <div class="p-amt tabular ${bal>0.004?'due':'clear'}">${formatCurrency(Math.abs(bal))}</div>
+        <div class="p-tag">${bal>0.004?'Ke Paas Baaki':'Clear'}</div>
+      </div>
+    </div>
+  `).join('');
+}
+function openStaffKhata(staffId){
+  selectedStaffId = staffId;
+  document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
+  document.getElementById('view-staff-khata').classList.add('active');
+  document.querySelectorAll('.nav-btn').forEach(b=>b.classList.remove('active'));
+  renderStaffKhata();
+  document.getElementById('views').scrollTop = 0;
+}
+function renderStaffKhata(){
+  const s = staff.find(x=>x.id===selectedStaffId);
+  if(!s){ switchTab('staff'); return; }
+  const bal = computeStaffPending(s.id);
+  document.getElementById('staff-khata-header').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:flex-start">
+      <div>
+        <div class="kh-name">${escapeHtml(s.name)}</div>
+        <div class="kh-mobile">${s.mobile? escapeHtml(s.mobile) : 'Mobile nahi diya'}</div>
+      </div>
+      <button class="btn btn-ghost" style="padding:6px" onclick="openStaffModal('${s.id}')">✏️</button>
+    </div>
+    <div class="kh-balance-row">
+      <div>
+        <div class="kh-balance-label">${bal>0.004? 'Ke Paas Baaki' : 'Clear'} Hai</div>
+        <div class="kh-balance tabular ${bal>0.004?'due':'clear'}">${formatCurrency(Math.abs(bal))}</div>
+      </div>
+      <button class="btn btn-whatsapp" onclick="openStaffWhatsAppModal('${s.id}')">📲 WhatsApp</button>
+    </div>
+  `;
+
+  const collected = getStaffCollectedTxns(s.id).map(t=>{
+    const p = parties.find(pp=>pp.id===t.partyId);
+    return { date:t.date, dir:'in', amount:Number(t.amount), label:'Collected' + (p?' - '+p.name:''), sub:t.note||'', kind:'collected', partyId:t.partyId, createdAt:t.createdAt };
+  });
+  const settled = getStaffSettledEntries(s.id).map(c=>({
+    date:c.date, dir:'out', amount:Number(c.amount), label:'Settlement (Cash Diya)', sub:c.note||'', kind:'settled', id:c.id, createdAt:c.createdAt
+  }));
+  const all = collected.concat(settled).sort((a,b)=> a.date===b.date ? a.createdAt-b.createdAt : (a.date<b.date?-1:1));
+
+  const ledgerEl = document.getElementById('staff-khata-ledger');
+  if(all.length===0 && !s.openingPending){
+    ledgerEl.innerHTML = `<div class="empty-state">
+      <div class="es-icon">🧾</div>
+      <div class="es-title">Koi hisaab nahi hai</div>
+      <div class="es-sub">Jab yeh kisi party se Jama collect kare, "Kisne Collect Kiya" mein inka naam chuno — yahin dikhega.</div>
+    </div>`;
+    return;
+  }
+  let running = Number(s.openingPending)||0;
+  const rows = [];
+  if(s.openingPending){
+    rows.push(`<div class="ledger-row" style="opacity:0.75">
+      <div class="ledger-badge" style="background:var(--paper-dim);color:var(--ink-soft)">🏁</div>
+      <div class="ledger-mid"><div class="lr-title">Opening (Pehle Se Baaki)</div></div>
+      <div class="ledger-right">
+        <div class="lr-amt tabular">${formatCurrency(Math.abs(s.openingPending))}</div>
+        <div class="lr-bal tabular">Bal: ${formatCurrency(Math.abs(running))}</div>
+      </div>
+    </div>`);
+  }
+  let lastDay = null;
+  all.forEach(m=>{
+    running += (m.dir==='in'? m.amount : -m.amount);
+    if(m.date!==lastDay){ rows.push(`<div class="ledger-date-label">${formatDayLabel(m.date)}</div>`); lastDay=m.date; }
+    const badgeIcon = m.kind==='collected' ? '⬆️' : '⬇️';
+    const badgeClass = m.kind==='collected' ? 'sale' : 'payment';
+    const clickAttr = m.kind==='collected' ? `onclick="openKhata('${m.partyId}')"` : `onclick="openCashModal({editId:'${m.id}'})"`;
+    rows.push(`
+      <div class="ledger-row" ${clickAttr}>
+        <div class="ledger-badge ${badgeClass}">${badgeIcon}</div>
+        <div class="ledger-mid">
+          <div class="lr-title">${escapeHtml(m.label)}</div>
+          <div class="lr-sub">${m.sub? escapeHtml(m.sub) : formatDate(m.date)}</div>
+        </div>
+        <div class="ledger-right">
+          <div class="lr-amt tabular ${m.dir==='in'?'plus':'minus'}">${m.dir==='in'?'+':'−'}${formatCurrency(m.amount)}</div>
+          <div class="lr-bal tabular">Bal: ${formatCurrency(Math.abs(running))}</div>
+        </div>
+      </div>
+    `);
+  });
+  ledgerEl.innerHTML = rows.join('');
+}
+function openSettlementModal(staffId){
+  openCashModal({ fromStaffId: staffId });
+}
+
+/* ---- Staff add/edit modal ---- */
+function openStaffModal(editId){
+  editingStaffId = editId || null;
+  const deleteBtn = document.getElementById('sf-delete-btn');
+  document.getElementById('staff-modal-title').textContent = editingStaffId? 'Staff Edit Karo' : 'Naya Staff / Munim';
+  deleteBtn.style.display = editingStaffId? 'block' : 'none';
+  if(editingStaffId){
+    const s = staff.find(x=>x.id===editingStaffId);
+    document.getElementById('sf-name').value = s.name;
+    document.getElementById('sf-mobile').value = s.mobile||'';
+    document.getElementById('sf-opening').value = s.openingPending||'';
+  } else {
+    document.getElementById('sf-name').value = resumeTxnDraftStaff ? '' : '';
+    document.getElementById('sf-mobile').value = '';
+    document.getElementById('sf-opening').value = '';
+  }
+  document.getElementById('overlay-staff').classList.add('open');
+  setTimeout(()=>document.getElementById('sf-name').focus(), 200);
+}
+function closeStaffModal(){
+  document.getElementById('overlay-staff').classList.remove('open');
+  editingStaffId = null;
+}
+function saveStaffForm(e){
+  e.preventDefault();
+  const name = document.getElementById('sf-name').value.trim();
+  const mobile = document.getElementById('sf-mobile').value.trim();
+  const opening = parseFloat(document.getElementById('sf-opening').value) || 0;
+  if(!name){ toast('Naam likho'); return false; }
+
+  let s;
+  if(editingStaffId){
+    s = staff.find(x=>x.id===editingStaffId);
+    s.name=name; s.mobile=mobile; s.openingPending=opening;
+  } else {
+    s = { id: uid(), name, mobile, openingPending: opening, createdAt: Date.now() };
+    staff.push(s);
+  }
+  saveStaff();
+  closeStaffModal();
+  toast('Staff save ho gaya ✓');
+
+  if(resumeTxnDraftStaff){
+    const draft = resumeTxnDraftStaff; resumeTxnDraftStaff = null;
+    openTxnModal({ partyId: draft.partyId||null, type: draft.type, _restoring:true, date: draft.date, amount: draft.amount, note: draft.note, collectedBy: s.id });
+  } else {
+    if(currentTab==='staff') renderStaffList();
+    if(document.getElementById('view-staff-khata').classList.contains('active')) renderStaffKhata();
+  }
+  return false;
+}
+function deleteCurrentStaff(){
+  if(!editingStaffId) return;
+  if(!confirm('Is staff ko delete karoge? Unke collect kiye hue Jama entries khaton mein rahenge, bas "kisne collect kiya" tag hat jayega aur wo seedha shop cash mein count honge.')) return;
+  txns.forEach(t=>{ if(t.collectedBy===editingStaffId) t.collectedBy = null; });
+  cashEntries.forEach(c=>{ if(c.fromStaffId===editingStaffId) c.fromStaffId = null; });
+  staff = staff.filter(s=>s.id!==editingStaffId);
+  saveTxns(); saveCashEntries(); saveStaff();
+  closeStaffModal();
+  toast('Staff delete ho gaya');
+  switchTab('staff');
+}
+
+/* ---- Staff WhatsApp ---- */
+function openStaffWhatsAppModal(staffId){
+  const s = staff.find(x=>x.id===staffId);
+  if(!s) return;
+  currentStaffWaId = staffId;
+  const bal = computeStaffPending(staffId);
+  let msg;
+  if(bal>0.004){
+    msg = `Namaste ${s.name} ji,\n\n*${settings.firmName}*\nAapke paas abhi *${formatCurrency(bal)}* cash baaki hai jo shop mein jama karna hai.\n\nDhanyawad\n- ${settings.ownerName}`;
+  } else {
+    msg = `Namaste ${s.name} ji,\n\n*${settings.firmName}*\nAapka hisaab abhi clear hai.\n\nDhanyawad\n- ${settings.ownerName}`;
+  }
+  document.getElementById('staff-wa-message').value = msg;
+  document.getElementById('overlay-staff-whatsapp').classList.add('open');
+}
+function closeStaffWhatsAppModal(){ document.getElementById('overlay-staff-whatsapp').classList.remove('open'); }
+function sendStaffWhatsApp(){
+  const s = staff.find(x=>x.id===currentStaffWaId);
+  if(!s) return;
+  const clean = cleanMobile(s.mobile);
+  if(clean.length!==12){
+    toast('Sahi mobile number nahi hai — staff edit karke check karo');
+    return;
+  }
+  const text = document.getElementById('staff-wa-message').value;
+  const url = `https://wa.me/${clean}?text=${encodeURIComponent(text)}`;
+  window.open(url, '_blank');
+  closeStaffWhatsAppModal();
 }
 
 /* ---------------- PDF EXPORT ---------------- */
@@ -919,7 +1213,7 @@ function updateHeaderBranding(){
 
 /* ---------------- EXPORT / IMPORT ---------------- */
 function exportData(){
-  const data = { exportedAt: new Date().toISOString(), parties, txns, cashEntries, rokadAnchor, settings };
+  const data = { exportedAt: new Date().toISOString(), parties, txns, cashEntries, rokadAnchor, staff, settings };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type:'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -944,8 +1238,9 @@ function importData(file){
       txns = data.txns;
       cashEntries = Array.isArray(data.cashEntries) ? data.cashEntries : [];
       rokadAnchor = data.rokadAnchor || null;
+      staff = Array.isArray(data.staff) ? data.staff : [];
       if(data.settings) settings = Object.assign(settings, data.settings);
-      saveParties(); saveTxns(); saveCashEntries(); saveRokadAnchor(); saveSettings();
+      saveParties(); saveTxns(); saveCashEntries(); saveRokadAnchor(); saveStaff(); saveSettings();
       updateHeaderBranding();
       switchTab('home');
       toast('Import ho gaya ✓');
@@ -957,10 +1252,10 @@ function importData(file){
   reader.readAsText(file);
 }
 function confirmResetAll(){
-  if(!confirm('Sari parties aur entries hamesha ke liye delete ho jayengi. Pakka karna hai?')) return;
+  if(!confirm('Sari parties, staff aur entries hamesha ke liye delete ho jayengi. Pakka karna hai?')) return;
   if(!confirm('Ek baar aur confirm karo — yeh wapas nahi ho sakta.')) return;
-  parties = []; txns = []; cashEntries = []; rokadAnchor = null;
-  saveParties(); saveTxns(); saveCashEntries(); saveRokadAnchor();
+  parties = []; txns = []; cashEntries = []; rokadAnchor = null; staff = [];
+  saveParties(); saveTxns(); saveCashEntries(); saveRokadAnchor(); saveStaff();
   toast('Sara data delete ho gaya');
   switchTab('home');
 }
