@@ -17,6 +17,7 @@ const LS_CASH     = 'nk_cash_entries';
 const LS_ROKAD_ANCHOR = 'nk_rokad_anchor';
 const LS_STAFF    = 'nk_staff';
 const LS_STAFF_COLLECTIONS = 'nk_staff_collections';
+const LS_STAFF_SPENDS = 'nk_staff_spends';
 
 let parties = [];
 let txns = [];
@@ -24,6 +25,7 @@ let cashEntries = [];
 let rokadAnchor = null; // { date: 'YYYY-MM-DD', amount: number }
 let staff = []; // munim/staff who sometimes collect cash on the firm's behalf
 let staffCollections = []; // manual UPI/cash entries into a staff's mobile, not linked to any party khata
+let staffSpends = []; // money that left a staff's hands WITHOUT returning to shop cash (personal errand or paid to someone directly)
 let settings = { firmName: 'Nishika Creation', ownerName: 'Divyansh Goyal' };
 
 let currentTab = 'home';
@@ -46,6 +48,8 @@ let currentCashFromStaffId = null;
 let editingStaffId = null;
 let editingStaffCollectionId = null;
 let currentStaffCollectionPurpose = 'shop';
+let editingStaffOutflowId = null;
+let currentStaffOutflowPurpose = 'shop_return';
 
 /* ---------------- persistence ---------------- */
 function loadAll(){
@@ -55,6 +59,7 @@ function loadAll(){
   try{ rokadAnchor = JSON.parse(localStorage.getItem(LS_ROKAD_ANCHOR)) || null; }catch(e){ rokadAnchor = null; }
   try{ staff = JSON.parse(localStorage.getItem(LS_STAFF)) || []; }catch(e){ staff = []; }
   try{ staffCollections = JSON.parse(localStorage.getItem(LS_STAFF_COLLECTIONS)) || []; }catch(e){ staffCollections = []; }
+  try{ staffSpends = JSON.parse(localStorage.getItem(LS_STAFF_SPENDS)) || []; }catch(e){ staffSpends = []; }
   try{
     const s = JSON.parse(localStorage.getItem(LS_SETTINGS));
     if(s) settings = Object.assign(settings, s);
@@ -67,6 +72,7 @@ function saveCashEntries(){ localStorage.setItem(LS_CASH, JSON.stringify(cashEnt
 function saveRokadAnchor(){ localStorage.setItem(LS_ROKAD_ANCHOR, JSON.stringify(rokadAnchor)); }
 function saveStaff(){ localStorage.setItem(LS_STAFF, JSON.stringify(staff)); }
 function saveStaffCollections(){ localStorage.setItem(LS_STAFF_COLLECTIONS, JSON.stringify(staffCollections)); }
+function saveStaffSpends(){ localStorage.setItem(LS_STAFF_SPENDS, JSON.stringify(staffSpends)); }
 
 /* ---------------- utils ---------------- */
 function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,8); }
@@ -859,6 +865,10 @@ function getStaffSettledEntries(staffId){
   return cashEntries.filter(c=>c.fromStaffId===staffId)
     .sort((a,b)=> a.date===b.date ? a.createdAt-b.createdAt : (a.date<b.date?-1:1));
 }
+function getStaffSpends(staffId){
+  return staffSpends.filter(x=>x.staffId===staffId)
+    .sort((a,b)=> a.date===b.date ? a.createdAt-b.createdAt : (a.date<b.date?-1:1));
+}
 function computeStaffPending(staffId){
   const s = staff.find(x=>x.id===staffId);
   if(!s) return 0;
@@ -866,6 +876,7 @@ function computeStaffPending(staffId){
   bal += getStaffCollectedTxns(staffId).reduce((sum,t)=>sum+Number(t.amount),0);
   bal += getStaffManualCollections(staffId).reduce((sum,c)=>sum+Number(c.amount),0);
   bal -= getStaffSettledEntries(staffId).reduce((sum,c)=>sum+Number(c.amount),0);
+  bal -= getStaffSpends(staffId).reduce((sum,c)=>sum+Number(c.amount),0);
   return Math.round(bal*100)/100;
 }
 function renderStaffList(){
@@ -935,9 +946,14 @@ function renderStaffKhata(){
     sub:c.note||'', kind:'manual-collected', id:c.id, createdAt:c.createdAt
   }));
   const settled = getStaffSettledEntries(s.id).map(c=>({
-    date:c.date, dir:'out', amount:Number(c.amount), label:'Settlement (Cash Diya)', sub:c.note||'', kind:'settled', id:c.id, createdAt:c.createdAt
+    date:c.date, dir:'out', amount:Number(c.amount), label:'Shop Ko Cash Wapas', sub:c.note||'', kind:'settled', id:c.id, createdAt:c.createdAt
   }));
-  const all = collected.concat(manualCollected, settled).sort((a,b)=> a.date===b.date ? a.createdAt-b.createdAt : (a.date<b.date?-1:1));
+  const spent = getStaffSpends(s.id).map(x=>({
+    date:x.date, dir:'out', amount:Number(x.amount),
+    label: x.purpose==='personal' ? 'Personal Kharch' : 'Kisi Ko Diya',
+    sub:x.note||'', kind:'spent', id:x.id, createdAt:x.createdAt
+  }));
+  const all = collected.concat(manualCollected, settled, spent).sort((a,b)=> a.date===b.date ? a.createdAt-b.createdAt : (a.date<b.date?-1:1));
 
   const ledgerEl = document.getElementById('staff-khata-ledger');
   if(all.length===0 && !s.openingPending){
@@ -964,10 +980,11 @@ function renderStaffKhata(){
   all.forEach(m=>{
     running += (m.dir==='in'? m.amount : -m.amount);
     if(m.date!==lastDay){ rows.push(`<div class="ledger-date-label">${formatDayLabel(m.date)}</div>`); lastDay=m.date; }
-    const badgeIcon = m.kind==='settled' ? '⬇️' : '⬆️';
-    const badgeClass = m.kind==='settled' ? 'payment' : 'sale';
+    const badgeIcon = (m.kind==='settled' || m.kind==='spent') ? '⬇️' : '⬆️';
+    const badgeClass = (m.kind==='settled' || m.kind==='spent') ? 'payment' : 'sale';
     const clickAttr = m.kind==='collected' ? `onclick="openKhata('${m.partyId}')"`
       : m.kind==='manual-collected' ? `onclick="openStaffCollectionModal('${s.id}','${m.id}')"`
+      : m.kind==='spent' ? `onclick="openStaffOutflowModal('${s.id}','${m.id}')"`
       : `onclick="openCashModal({editId:'${m.id}'})"`;
     rows.push(`
       <div class="ledger-row" ${clickAttr}>
@@ -987,6 +1004,90 @@ function renderStaffKhata(){
 }
 function openSettlementModal(staffId){
   openCashModal({ fromStaffId: staffId });
+}
+
+/* ---- Staff outflow: money left staff's hands, three possible purposes ---- */
+function setStaffOutflowPurpose(purpose){
+  currentStaffOutflowPurpose = purpose;
+  ['shop_return','personal','expense'].forEach(p=>{
+    document.getElementById('sof-purpose-'+p).classList.toggle('active', p===purpose);
+  });
+}
+function openStaffOutflowModal(staffId, editId){
+  selectedStaffId = staffId;
+  editingStaffOutflowId = editId || null;
+  const deleteBtn = document.getElementById('sof-delete-btn');
+  if(editingStaffOutflowId){
+    const x = staffSpends.find(v=>v.id===editingStaffOutflowId);
+    if(!x) return;
+    document.getElementById('staff-outflow-modal-title').textContent = 'Entry Edit Karo';
+    setStaffOutflowPurpose(x.purpose);
+    document.getElementById('sof-note').value = x.note||'';
+    document.getElementById('sof-date').value = x.date;
+    document.getElementById('sof-amount').value = x.amount;
+    deleteBtn.style.display = 'block';
+  } else {
+    document.getElementById('staff-outflow-modal-title').textContent = 'Paisa Gaya';
+    setStaffOutflowPurpose('shop_return');
+    document.getElementById('sof-note').value = '';
+    document.getElementById('sof-date').value = todayISO();
+    document.getElementById('sof-amount').value = '';
+    deleteBtn.style.display = 'none';
+  }
+  document.getElementById('overlay-staff-outflow').classList.add('open');
+}
+function closeStaffOutflowModal(){
+  document.getElementById('overlay-staff-outflow').classList.remove('open');
+  editingStaffOutflowId = null;
+}
+function saveStaffOutflowForm(e){
+  e.preventDefault();
+  const note = document.getElementById('sof-note').value.trim();
+  const date = document.getElementById('sof-date').value;
+  const amount = parseFloat(document.getElementById('sof-amount').value);
+  if(!date){ toast('Date daalo'); return false; }
+  if(!amount || amount<=0){ toast('Sahi amount daalo'); return false; }
+
+  const purpose = currentStaffOutflowPurpose;
+  const st = staff.find(s=>s.id===selectedStaffId);
+
+  if(editingStaffOutflowId){
+    if(purpose==='shop_return'){
+      // switched to "handed back to shop" mid-edit — move it into cashEntries so it flows to Rokad
+      staffSpends = staffSpends.filter(x=>x.id!==editingStaffOutflowId);
+      saveStaffSpends();
+      cashEntries.push({ id: uid(), type:'in', reason: st?('Munim Se Mila - '+st.name):'Munim Se Mila', date, amount, note, fromStaffId: selectedStaffId, createdAt: Date.now() });
+      saveCashEntries();
+    } else {
+      const x = staffSpends.find(v=>v.id===editingStaffOutflowId);
+      x.purpose=purpose; x.date=date; x.amount=amount; x.note=note;
+      saveStaffSpends();
+    }
+  } else {
+    if(purpose==='shop_return'){
+      cashEntries.push({ id: uid(), type:'in', reason: st?('Munim Se Mila - '+st.name):'Munim Se Mila', date, amount, note, fromStaffId: selectedStaffId, createdAt: Date.now() });
+      saveCashEntries();
+    } else {
+      staffSpends.push({ id: uid(), staffId: selectedStaffId, purpose, date, amount, note, createdAt: Date.now() });
+      saveStaffSpends();
+    }
+  }
+  closeStaffOutflowModal();
+  toast('Entry save ho gayi ✓');
+  if(document.getElementById('view-staff-khata').classList.contains('active')) renderStaffKhata();
+  if(currentTab==='staff') renderStaffList();
+  updateHeaderStats();
+  return false;
+}
+function deleteCurrentStaffOutflow(){
+  if(!editingStaffOutflowId) return;
+  if(!confirm('Yeh entry delete karni hai?')) return;
+  staffSpends = staffSpends.filter(x=>x.id!==editingStaffOutflowId);
+  saveStaffSpends();
+  closeStaffOutflowModal();
+  toast('Entry delete ho gayi');
+  if(document.getElementById('view-staff-khata').classList.contains('active')) renderStaffKhata();
+  if(currentTab==='staff') renderStaffList();
 }
 
 /* ---- Staff manual collection (UPI/cash into their mobile, not linked to a party) ---- */
@@ -1009,7 +1110,7 @@ function openStaffCollectionModal(staffId, editId){
     document.getElementById('scf-amount').value = c.amount;
     deleteBtn.style.display = 'block';
   } else {
-    document.getElementById('staff-collection-modal-title').textContent = 'Collection Add Karo';
+    document.getElementById('staff-collection-modal-title').textContent = 'Paisa Aaya';
     setStaffCollectionPurpose('shop');
     document.getElementById('scf-note').value = '';
     document.getElementById('scf-date').value = todayISO();
@@ -1112,8 +1213,9 @@ function deleteCurrentStaff(){
   txns.forEach(t=>{ if(t.collectedBy===editingStaffId) t.collectedBy = null; });
   cashEntries.forEach(c=>{ if(c.fromStaffId===editingStaffId) c.fromStaffId = null; });
   staffCollections = staffCollections.filter(c=>c.staffId!==editingStaffId);
+  staffSpends = staffSpends.filter(x=>x.staffId!==editingStaffId);
   staff = staff.filter(s=>s.id!==editingStaffId);
-  saveTxns(); saveCashEntries(); saveStaffCollections(); saveStaff();
+  saveTxns(); saveCashEntries(); saveStaffCollections(); saveStaffSpends(); saveStaff();
   closeStaffModal();
   toast('Staff delete ho gaya');
   switchTab('staff');
@@ -1298,7 +1400,7 @@ function updateHeaderBranding(){
 
 /* ---------------- EXPORT / IMPORT ---------------- */
 function exportData(){
-  const data = { exportedAt: new Date().toISOString(), parties, txns, cashEntries, rokadAnchor, staff, staffCollections, settings };
+  const data = { exportedAt: new Date().toISOString(), parties, txns, cashEntries, rokadAnchor, staff, staffCollections, staffSpends, settings };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type:'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -1325,8 +1427,9 @@ function importData(file){
       rokadAnchor = data.rokadAnchor || null;
       staff = Array.isArray(data.staff) ? data.staff : [];
       staffCollections = Array.isArray(data.staffCollections) ? data.staffCollections : [];
+      staffSpends = Array.isArray(data.staffSpends) ? data.staffSpends : [];
       if(data.settings) settings = Object.assign(settings, data.settings);
-      saveParties(); saveTxns(); saveCashEntries(); saveRokadAnchor(); saveStaff(); saveStaffCollections(); saveSettings();
+      saveParties(); saveTxns(); saveCashEntries(); saveRokadAnchor(); saveStaff(); saveStaffCollections(); saveStaffSpends(); saveSettings();
       updateHeaderBranding();
       switchTab('home');
       toast('Import ho gaya ✓');
@@ -1340,8 +1443,8 @@ function importData(file){
 function confirmResetAll(){
   if(!confirm('Sari parties, staff aur entries hamesha ke liye delete ho jayengi. Pakka karna hai?')) return;
   if(!confirm('Ek baar aur confirm karo — yeh wapas nahi ho sakta.')) return;
-  parties = []; txns = []; cashEntries = []; rokadAnchor = null; staff = []; staffCollections = [];
-  saveParties(); saveTxns(); saveCashEntries(); saveRokadAnchor(); saveStaff(); saveStaffCollections();
+  parties = []; txns = []; cashEntries = []; rokadAnchor = null; staff = []; staffCollections = []; staffSpends = [];
+  saveParties(); saveTxns(); saveCashEntries(); saveRokadAnchor(); saveStaff(); saveStaffCollections(); saveStaffSpends();
   toast('Sara data delete ho gaya');
   switchTab('home');
 }

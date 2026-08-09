@@ -146,8 +146,8 @@
       <button class="btn btn-ghost" style="padding:6px 0 12px;margin-left:-4px" onclick="switchTab('staff')">← Staff List</button>
       <div class="khata-header" id="staff-khata-header"></div>
       <div class="khata-actions">
-        <button class="btn btn-secondary" style="flex:1" onclick="openStaffCollectionModal(selectedStaffId)">🧾 Collection Add Karo</button>
-        <button class="btn btn-secondary" style="flex:1" onclick="openSettlementModal(selectedStaffId)">💰 Settlement (Cash Diya)</button>
+        <button class="btn btn-secondary" style="flex:1" onclick="openStaffCollectionModal(selectedStaffId)">⬆️ Paisa Aaya</button>
+        <button class="btn btn-secondary" style="flex:1" onclick="openStaffOutflowModal(selectedStaffId)">⬇️ Paisa Gaya</button>
       </div>
       <div class="section-title" style="margin-top:20px">Hisaab</div>
       <div class="ledger" id="staff-khata-ledger"></div>
@@ -416,7 +416,7 @@
     <div class="sheet">
       <button class="sheet-close" onclick="closeStaffCollectionModal()">×</button>
       <div class="sheet-handle"></div>
-      <div class="sheet-title" id="staff-collection-modal-title">Collection Add Karo</div>
+      <div class="sheet-title" id="staff-collection-modal-title">Paisa Aaya</div>
       <div style="height:6px"></div>
       <p style="font-size:12.5px;color:var(--ink-soft);line-height:1.5;margin:0 0 14px">Jab inke UPI/mobile pe koi paisa aaye jo kisi party ke khata bill se juda nahi hai — dukaan ka ho ya personal — yahan daal do, taaki poora hisaab rahe.</p>
       <form onsubmit="return saveStaffCollectionForm(event)">
@@ -442,6 +442,43 @@
         </div>
         <button type="submit" class="btn btn-primary btn-block">Save Karo</button>
         <button type="button" class="btn btn-danger-text btn-block" id="scf-delete-btn" style="display:none;margin-top:8px" onclick="deleteCurrentStaffCollection()">Entry Delete Karo</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============ MODAL: Staff Outflow (money left staff's hands) ============ -->
+  <div class="overlay" id="overlay-staff-outflow" onclick="if(event.target===this) closeStaffOutflowModal()">
+    <div class="sheet">
+      <button class="sheet-close" onclick="closeStaffOutflowModal()">×</button>
+      <div class="sheet-handle"></div>
+      <div class="sheet-title" id="staff-outflow-modal-title">Paisa Gaya</div>
+      <div style="height:6px"></div>
+      <p style="font-size:12.5px;color:var(--ink-soft);line-height:1.5;margin:0 0 14px">Inke paas jo paisa tha, wo kahan gaya? Teeno mein se chuno — pehle wale se hi Rokad update hoga, baaki do sirf inka hisaab kam karte hai.</p>
+      <form onsubmit="return saveStaffOutflowForm(event)">
+        <div class="type-toggle" style="flex-wrap:wrap">
+          <div class="type-opt sel-cashin" id="sof-purpose-shop_return" onclick="setStaffOutflowPurpose('shop_return')" style="min-width:100%;margin-bottom:8px">🏪 Shop Ko Cash Wapas Diya</div>
+          <div class="type-opt sel-cashout" id="sof-purpose-personal" onclick="setStaffOutflowPurpose('personal')">🙋 Mera Personal Kharch</div>
+          <div class="type-opt sel-cashout" id="sof-purpose-expense" onclick="setStaffOutflowPurpose('expense')">🧾 Kisi Ko Diya</div>
+        </div>
+        <div class="field">
+          <label>Reason / Note</label>
+          <input type="text" id="sof-note" list="staff-outflow-suggestions" placeholder="Jaise: Bijli bill, Fulan Party ko diya...">
+          <datalist id="staff-outflow-suggestions">
+            <option value="Party Ko Payment">
+            <option value="Dukaan Ka Kharcha">
+            <option value="Ghar Ka Kaam">
+          </datalist>
+        </div>
+        <div class="field">
+          <label>Date *</label>
+          <input type="date" id="sof-date" required>
+        </div>
+        <div class="field">
+          <label>Amount (₹) *</label>
+          <input type="number" id="sof-amount" required min="0.01" step="0.01" placeholder="0.00" inputmode="decimal">
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">Save Karo</button>
+        <button type="button" class="btn btn-danger-text btn-block" id="sof-delete-btn" style="display:none;margin-top:8px" onclick="deleteCurrentStaffOutflow()">Entry Delete Karo</button>
       </form>
     </div>
   </div>
