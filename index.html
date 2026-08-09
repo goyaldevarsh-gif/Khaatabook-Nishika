@@ -85,6 +85,49 @@
       <div class="ledger" id="sales-list"></div>
     </section>
 
+    <!-- ============ ROKAD (Cash Book) ============ -->
+    <section class="view" id="view-rokad">
+      <div id="rokad-setup-prompt" style="display:none" class="empty-state">
+        <div class="es-icon">💰</div>
+        <div class="es-title">Rokad Track Karna Shuru Karo</div>
+        <div class="es-sub">Aaj tumhare paas kitna cash hai (opening balance), wo daal do — usi se rokad ka roz ka hisaab shuru ho jayega.</div>
+        <button class="btn btn-primary" style="margin-top:16px" onclick="openRokadSetupModal()">Opening Balance Daalo</button>
+      </div>
+
+      <div id="rokad-main" style="display:none">
+        <div class="day-nav">
+          <button class="daynav-btn" id="rokad-prev-btn" onclick="rokadShiftDay(-1)">◀</button>
+          <div class="daynav-label" id="rokad-date-label">Aaj</div>
+          <button class="daynav-btn" id="rokad-next-btn" onclick="rokadShiftDay(1)">▶</button>
+        </div>
+
+        <div class="stat-grid">
+          <div class="stat-card">
+            <div class="sc-label">Opening</div>
+            <div class="sc-value tabular" id="rokad-opening">₹0</div>
+          </div>
+          <div class="stat-card">
+            <div class="sc-label">Closing</div>
+            <div class="sc-value tabular" id="rokad-closing">₹0</div>
+          </div>
+          <div class="stat-card">
+            <div class="sc-label">Aaj Cash In</div>
+            <div class="sc-value tabular" id="rokad-in" style="color:var(--green)">₹0</div>
+          </div>
+          <div class="stat-card">
+            <div class="sc-label">Aaj Cash Out</div>
+            <div class="sc-value tabular" id="rokad-out" style="color:var(--red)">₹0</div>
+          </div>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;margin:4px 2px 10px">
+          <div class="section-title" style="margin:0">Movements</div>
+          <button class="btn btn-ghost" style="padding:4px 2px;font-size:12px" onclick="openRokadSetupModal()">✏️ Opening Edit Karo</button>
+        </div>
+        <div class="ledger" id="rokad-list"></div>
+      </div>
+    </section>
+
     <!-- ============ SETTINGS ============ -->
     <section class="view" id="view-settings">
       <div class="section-title">Firm Details</div>
@@ -96,6 +139,14 @@
         <div class="settings-row">
           <div class="sr-label">Owner Ka Naam</div>
           <input type="text" id="set-owner-name" oninput="saveSettingsLive()">
+        </div>
+      </div>
+
+      <div class="section-title">Rokad (Cash Book)</div>
+      <div class="settings-group">
+        <div class="settings-row">
+          <div class="sr-label">Opening Balance</div>
+          <button class="btn btn-secondary btn-block" onclick="openRokadSetupModal()">💰 Rokad Opening Balance Set/Edit Karo</button>
         </div>
       </div>
 
@@ -121,17 +172,18 @@
       </div>
 
       <div style="text-align:center;color:var(--ink-soft);font-size:11.5px;margin-top:18px;padding-bottom:10px">
-        Nishika Khata Book · v1.0
+        Nishika Khata Book · v1.2
       </div>
     </section>
 
   </div>
 
-  <button class="fab" id="fab-add" onclick="openTxnModal({})">+</button>
+  <button class="fab" id="fab-add" onclick="handleFabClick()">+</button>
 
   <nav class="bottom-nav">
     <button class="nav-btn active" data-tab="home" onclick="switchTab('home')"><span class="nav-icon">🏠</span>Home</button>
     <button class="nav-btn" data-tab="sales" onclick="switchTab('sales')"><span class="nav-icon">🧾</span>Sales</button>
+    <button class="nav-btn" data-tab="rokad" onclick="switchTab('rokad')"><span class="nav-icon">💰</span>Rokad</button>
     <button class="nav-btn" data-tab="settings" onclick="switchTab('settings')"><span class="nav-icon">⚙️</span>Settings</button>
   </nav>
 
@@ -217,6 +269,71 @@
         <textarea id="wa-message" rows="7"></textarea>
       </div>
       <button class="btn btn-whatsapp btn-block" onclick="sendWhatsApp()">📲 WhatsApp Par Bhejo</button>
+    </div>
+  </div>
+
+  <!-- ============ MODAL: Cash Entry (Rokad) ============ -->
+  <div class="overlay" id="overlay-cash" onclick="if(event.target===this) closeCashModal()">
+    <div class="sheet">
+      <button class="sheet-close" onclick="closeCashModal()">×</button>
+      <div class="sheet-handle"></div>
+      <div class="sheet-title" id="cash-modal-title">Cash Entry</div>
+      <div style="height:14px"></div>
+      <form onsubmit="return saveCashForm(event)">
+        <div class="type-toggle">
+          <div class="type-opt sel-cashin" id="type-opt-cashin" onclick="setCashType('in')">⬆️ Cash In</div>
+          <div class="type-opt sel-cashout" id="type-opt-cashout" onclick="setCashType('out')">⬇️ Cash Out</div>
+        </div>
+        <div class="field">
+          <label>Reason *</label>
+          <input type="text" id="cf-reason" required list="cash-reason-suggestions" placeholder="Jaise: Dukaan Kharcha, Bank Jama...">
+          <datalist id="cash-reason-suggestions">
+            <option value="Dukaan Kharcha">
+            <option value="Bank Mein Jama">
+            <option value="Ghar Kharcha">
+            <option value="Salary / Majdoori">
+            <option value="Transport">
+            <option value="Purani Udhaari Wapas">
+            <option value="Other Income">
+          </datalist>
+        </div>
+        <div class="field">
+          <label>Date *</label>
+          <input type="date" id="cf-date" required>
+        </div>
+        <div class="field">
+          <label>Amount (₹) *</label>
+          <input type="number" id="cf-amount" required min="0.01" step="0.01" placeholder="0.00" inputmode="decimal">
+        </div>
+        <div class="field">
+          <label>Note (optional)</label>
+          <input type="text" id="cf-note" placeholder="Koi aur detail...">
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">Save Karo</button>
+        <button type="button" class="btn btn-danger-text btn-block" id="cf-delete-btn" style="display:none;margin-top:8px" onclick="deleteCurrentCash()">Entry Delete Karo</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============ MODAL: Rokad Opening Balance Setup ============ -->
+  <div class="overlay" id="overlay-rokad-setup" onclick="if(event.target===this) closeRokadSetupModal()">
+    <div class="sheet">
+      <button class="sheet-close" onclick="closeRokadSetupModal()">×</button>
+      <div class="sheet-handle"></div>
+      <div class="sheet-title">Rokad Opening Balance</div>
+      <div style="height:6px"></div>
+      <p style="font-size:13px;color:var(--ink-soft);line-height:1.5;margin:0 0 14px">Jis date se cash track karna hai, us din shuru mein kitna cash tumhare paas tha — wahi daalo. Usi se aage roz ka opening/closing calculate hoga.</p>
+      <form onsubmit="return saveRokadSetupForm(event)">
+        <div class="field">
+          <label>Date *</label>
+          <input type="date" id="rf-date" required>
+        </div>
+        <div class="field">
+          <label>Opening Amount (₹) *</label>
+          <input type="number" id="rf-amount" required min="0" step="0.01" placeholder="0.00" inputmode="decimal">
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">Save Karo</button>
+      </form>
     </div>
   </div>
 

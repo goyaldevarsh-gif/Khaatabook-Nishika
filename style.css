@@ -289,6 +289,8 @@ button{ cursor:pointer; }
 .type-opt.sel-sale.active{ border-color: var(--red); background: var(--red-tint); color: var(--red-dark); }
 .type-opt.sel-payment.active{ border-color: var(--green); background: var(--green-tint); color: var(--green); }
 .type-opt.sel-return.active{ border-color: var(--gold); background: var(--gold-tint); color: #7A6120; }
+.type-opt.sel-cashin.active{ border-color: var(--green); background: var(--green-tint); color: var(--green); }
+.type-opt.sel-cashout.active{ border-color: var(--red); background: var(--red-tint); color: var(--red-dark); }
 
 /* party autocomplete */
 .party-pick-list{ max-height: 180px; overflow-y:auto; border:1px solid var(--line); border-radius: var(--radius-s); margin-top:6px; }
@@ -332,6 +334,8 @@ button{ cursor:pointer; }
 .ledger-badge.sale{ background: var(--red-tint); color: var(--red); }
 .ledger-badge.payment{ background: var(--green-tint); color: var(--green); }
 .ledger-badge.return{ background: var(--gold-tint); color:#7A6120; }
+.ledger-badge.cash-in{ background: var(--green-tint); color: var(--green); }
+.ledger-badge.cash-out{ background: var(--red-tint); color: var(--red); }
 .ledger-mid{ flex:1; min-width:0; }
 .ledger-mid .lr-title{ font-size:14px; font-weight:600; color:var(--ink); }
 .ledger-mid .lr-sub{ font-size:11.5px; color:var(--ink-soft); margin-top:1px; }
@@ -362,6 +366,19 @@ button{ cursor:pointer; }
 .chip.active{ background: var(--red); border-color: var(--red); color:#fff; }
 
 .day-total{ font-size:12px; color: var(--ink-soft); font-weight:600; }
+
+/* ---------- Rokad day nav ---------- */
+.day-nav{
+  display:flex; align-items:center; justify-content:space-between;
+  background:#fff; border:1px solid var(--line); border-radius: var(--radius-m);
+  padding: 8px 6px; margin-bottom: 14px;
+}
+.daynav-btn{
+  width:38px; height:38px; border-radius:50%; border:none; background: var(--paper-dim);
+  color: var(--red); font-size:14px; flex-shrink:0;
+}
+.daynav-btn:disabled{ opacity:0.3; }
+.daynav-label{ font-family: var(--font-display); font-weight:700; font-size:15.5px; color: var(--ink); }
 
 @media (max-width: 360px){
   .app-header .firm-name{ font-size:22px; }

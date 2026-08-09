@@ -13,14 +13,19 @@
 const LS_PARTIES  = 'nk_parties';
 const LS_TXNS     = 'nk_txns';
 const LS_SETTINGS = 'nk_settings';
+const LS_CASH     = 'nk_cash_entries';
+const LS_ROKAD_ANCHOR = 'nk_rokad_anchor';
 
 let parties = [];
 let txns = [];
+let cashEntries = [];
+let rokadAnchor = null; // { date: 'YYYY-MM-DD', amount: number }
 let settings = { firmName: 'Nishika Creation', ownerName: 'Divyansh Goyal' };
 
 let currentTab = 'home';
 let selectedPartyId = null;
 let salesRange = 'today';
+let currentRokadDate = todayISO();
 
 let editingPartyId = null;
 let editingTxnId = null;
@@ -28,11 +33,15 @@ let currentTxnType = 'sale';
 let lockedTxnPartyId = null;
 let resumeTxnDraft = null;
 let currentWaPartyId = null;
+let editingCashId = null;
+let currentCashType = 'out';
 
 /* ---------------- persistence ---------------- */
 function loadAll(){
   try{ parties = JSON.parse(localStorage.getItem(LS_PARTIES)) || []; }catch(e){ parties = []; }
   try{ txns = JSON.parse(localStorage.getItem(LS_TXNS)) || []; }catch(e){ txns = []; }
+  try{ cashEntries = JSON.parse(localStorage.getItem(LS_CASH)) || []; }catch(e){ cashEntries = []; }
+  try{ rokadAnchor = JSON.parse(localStorage.getItem(LS_ROKAD_ANCHOR)) || null; }catch(e){ rokadAnchor = null; }
   try{
     const s = JSON.parse(localStorage.getItem(LS_SETTINGS));
     if(s) settings = Object.assign(settings, s);
@@ -41,6 +50,8 @@ function loadAll(){
 function saveParties(){ localStorage.setItem(LS_PARTIES, JSON.stringify(parties)); }
 function saveTxns(){ localStorage.setItem(LS_TXNS, JSON.stringify(txns)); }
 function saveSettings(){ localStorage.setItem(LS_SETTINGS, JSON.stringify(settings)); }
+function saveCashEntries(){ localStorage.setItem(LS_CASH, JSON.stringify(cashEntries)); }
+function saveRokadAnchor(){ localStorage.setItem(LS_ROKAD_ANCHOR, JSON.stringify(rokadAnchor)); }
 
 /* ---------------- utils ---------------- */
 function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,8); }
@@ -53,6 +64,11 @@ function formatCurrency(n){
 function formatDate(iso){
   const d = new Date(iso+'T00:00:00');
   return d.toLocaleDateString('en-IN', { day:'2-digit', month:'short', year:'numeric' });
+}
+function addDaysISO(iso, n){
+  const d = new Date(iso+'T00:00:00');
+  d.setDate(d.getDate()+n);
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
 }
 function formatDayLabel(iso){
   const d = new Date(iso+'T00:00:00');
@@ -108,6 +124,10 @@ function balanceClass(bal){ return bal>0.004 ? 'due' : (bal<-0.004 ? 'advance' :
 function balanceTag(bal){ return bal>0.004 ? 'Baaki' : (bal<-0.004 ? 'Advance' : 'Clear'); }
 
 /* ---------------- tabs / navigation ---------------- */
+function handleFabClick(){
+  if(currentTab==='rokad') openCashModal({});
+  else openTxnModal({});
+}
 function switchTab(tab){
   currentTab = tab;
   document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
@@ -116,6 +136,7 @@ function switchTab(tab){
   document.getElementById('fab-add').style.display = (tab==='settings') ? 'none' : 'flex';
   if(tab==='home') renderHome();
   if(tab==='sales') renderSales();
+  if(tab==='rokad') renderRokad();
   if(tab==='settings') renderSettingsView();
   document.getElementById('views').scrollTop = 0;
 }
@@ -518,6 +539,203 @@ function refreshCurrentView(){
   if(document.getElementById('view-khata').classList.contains('active')) renderKhata();
   else if(currentTab==='home') renderPartyList();
   else if(currentTab==='sales') renderSales();
+  else if(currentTab==='rokad') renderRokad();
+}
+
+/* ---------------- ROKAD (Cash Book) ---------------- */
+function allCashMovements(){
+  const auto = txns.filter(t=>t.type==='payment').map(t=>{
+    const p = parties.find(pp=>pp.id===t.partyId);
+    return { date:t.date, dir:'in', amount:Number(t.amount), source:'auto', txnId:t.id, partyId:t.partyId,
+             label:'Cash Jama' + (p? ' - '+p.name : ''), sub:t.note||'', createdAt:t.createdAt };
+  });
+  const manual = cashEntries.map(c=>({
+    date:c.date, dir:c.type, amount:Number(c.amount), source:'manual', id:c.id,
+    label:c.reason, sub:c.note||'', createdAt:c.createdAt
+  }));
+  return auto.concat(manual);
+}
+function netMovementUpTo(dateInclusive){
+  if(!rokadAnchor) return 0;
+  return allCashMovements()
+    .filter(m => m.date >= rokadAnchor.date && m.date <= dateInclusive)
+    .reduce((s,m)=> s + (m.dir==='in'? m.amount : -m.amount), 0);
+}
+function computeRokadClosing(date){
+  if(!rokadAnchor) return null;
+  return Math.round((Number(rokadAnchor.amount) + netMovementUpTo(date))*100)/100;
+}
+function computeRokadOpening(date){
+  if(!rokadAnchor) return null;
+  if(date <= rokadAnchor.date) return Number(rokadAnchor.amount);
+  return computeRokadClosing(addDaysISO(date,-1));
+}
+function sumInOutForDate(date){
+  const moves = allCashMovements().filter(m=>m.date===date);
+  return {
+    in: moves.filter(m=>m.dir==='in').reduce((s,m)=>s+m.amount,0),
+    out: moves.filter(m=>m.dir==='out').reduce((s,m)=>s+m.amount,0)
+  };
+}
+function getDayMovements(date){
+  return allCashMovements().filter(m=>m.date===date).sort((a,b)=>a.createdAt-b.createdAt);
+}
+function rokadShiftDay(delta){
+  const newDate = addDaysISO(currentRokadDate, delta);
+  if(rokadAnchor && newDate < rokadAnchor.date) return;
+  if(newDate > todayISO()) return;
+  currentRokadDate = newDate;
+  renderRokad();
+}
+function renderRokad(){
+  const promptEl = document.getElementById('rokad-setup-prompt');
+  const mainEl = document.getElementById('rokad-main');
+  if(!rokadAnchor){
+    promptEl.style.display = 'block';
+    mainEl.style.display = 'none';
+    return;
+  }
+  promptEl.style.display = 'none';
+  mainEl.style.display = 'block';
+
+  if(currentRokadDate < rokadAnchor.date) currentRokadDate = rokadAnchor.date;
+  if(currentRokadDate > todayISO()) currentRokadDate = todayISO();
+
+  const opening = computeRokadOpening(currentRokadDate);
+  const closing = computeRokadClosing(currentRokadDate);
+  const { in: inSum, out: outSum } = sumInOutForDate(currentRokadDate);
+
+  document.getElementById('rokad-opening').textContent = formatCurrency(opening);
+  document.getElementById('rokad-closing').textContent = formatCurrency(closing);
+  document.getElementById('rokad-in').textContent = '+' + formatCurrency(inSum);
+  document.getElementById('rokad-out').textContent = '−' + formatCurrency(outSum);
+  document.getElementById('rokad-date-label').textContent = formatDayLabel(currentRokadDate);
+  document.getElementById('rokad-prev-btn').disabled = currentRokadDate <= rokadAnchor.date;
+  document.getElementById('rokad-next-btn').disabled = currentRokadDate >= todayISO();
+
+  const moves = getDayMovements(currentRokadDate);
+  const listEl = document.getElementById('rokad-list');
+  if(moves.length===0){
+    listEl.innerHTML = `<div class="empty-state">
+      <div class="es-icon">💵</div>
+      <div class="es-title">Is din koi cash movement nahi</div>
+      <div class="es-sub">"+" button dabakar cash in/out entry add karo.</div>
+    </div>`;
+    return;
+  }
+  let running = opening;
+  listEl.innerHTML = moves.map(m=>{
+    running += (m.dir==='in'? m.amount : -m.amount);
+    const badgeIcon = m.dir==='in' ? '⬆️' : '⬇️';
+    const badgeClass = m.dir==='in' ? 'cash-in' : 'cash-out';
+    const clickAttr = m.source==='auto'
+      ? `onclick="openKhata('${m.partyId}')"`
+      : `onclick="openCashModal({editId:'${m.id}'})"`;
+    return `
+      <div class="ledger-row" ${clickAttr}>
+        <div class="ledger-badge ${badgeClass}">${badgeIcon}</div>
+        <div class="ledger-mid">
+          <div class="lr-title">${escapeHtml(m.label)}</div>
+          <div class="lr-sub">${m.sub? escapeHtml(m.sub) : (m.source==='auto'? 'Party khata se' : 'Rokad entry')}</div>
+        </div>
+        <div class="ledger-right">
+          <div class="lr-amt tabular ${m.dir==='in'?'minus':'plus'}">${m.dir==='in'?'+':'−'}${formatCurrency(m.amount)}</div>
+          <div class="lr-bal tabular">Bal: ${formatCurrency(running)}</div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+/* ---- Rokad opening balance setup ---- */
+function openRokadSetupModal(){
+  document.getElementById('rf-date').value = rokadAnchor ? rokadAnchor.date : todayISO();
+  document.getElementById('rf-amount').value = rokadAnchor ? rokadAnchor.amount : '';
+  document.getElementById('overlay-rokad-setup').classList.add('open');
+}
+function closeRokadSetupModal(){
+  document.getElementById('overlay-rokad-setup').classList.remove('open');
+}
+function saveRokadSetupForm(e){
+  e.preventDefault();
+  const date = document.getElementById('rf-date').value;
+  const amount = parseFloat(document.getElementById('rf-amount').value) || 0;
+  if(!date){ toast('Date daalo'); return false; }
+  rokadAnchor = { date, amount };
+  saveRokadAnchor();
+  closeRokadSetupModal();
+  currentRokadDate = todayISO();
+  toast('Rokad set ho gaya ✓');
+  if(currentTab==='rokad') renderRokad();
+  return false;
+}
+
+/* ---- Cash entry modal ---- */
+function setCashType(type){
+  currentCashType = type;
+  document.getElementById('type-opt-cashin').classList.toggle('active', type==='in');
+  document.getElementById('type-opt-cashout').classList.toggle('active', type==='out');
+}
+function openCashModal(opts){
+  opts = opts || {};
+  editingCashId = opts.editId || null;
+  const deleteBtn = document.getElementById('cf-delete-btn');
+  if(editingCashId){
+    const c = cashEntries.find(x=>x.id===editingCashId);
+    if(!c) return;
+    document.getElementById('cash-modal-title').textContent = 'Entry Edit Karo';
+    setCashType(c.type);
+    document.getElementById('cf-reason').value = c.reason;
+    document.getElementById('cf-date').value = c.date;
+    document.getElementById('cf-amount').value = c.amount;
+    document.getElementById('cf-note').value = c.note || '';
+    deleteBtn.style.display = 'block';
+  } else {
+    document.getElementById('cash-modal-title').textContent = 'Cash Entry';
+    setCashType('out');
+    document.getElementById('cf-reason').value = '';
+    document.getElementById('cf-date').value = currentRokadDate || todayISO();
+    document.getElementById('cf-amount').value = '';
+    document.getElementById('cf-note').value = '';
+    deleteBtn.style.display = 'none';
+  }
+  document.getElementById('overlay-cash').classList.add('open');
+}
+function closeCashModal(){
+  document.getElementById('overlay-cash').classList.remove('open');
+  editingCashId = null;
+}
+function saveCashForm(e){
+  e.preventDefault();
+  const reason = document.getElementById('cf-reason').value.trim();
+  const date = document.getElementById('cf-date').value;
+  const amount = parseFloat(document.getElementById('cf-amount').value);
+  const note = document.getElementById('cf-note').value.trim();
+  if(!reason){ toast('Reason likho'); return false; }
+  if(!date){ toast('Date daalo'); return false; }
+  if(!amount || amount<=0){ toast('Sahi amount daalo'); return false; }
+
+  if(editingCashId){
+    const c = cashEntries.find(x=>x.id===editingCashId);
+    c.type=currentCashType; c.reason=reason; c.date=date; c.amount=amount; c.note=note;
+  } else {
+    cashEntries.push({ id: uid(), type: currentCashType, reason, date, amount, note, createdAt: Date.now() });
+  }
+  saveCashEntries();
+  closeCashModal();
+  toast('Entry save ho gayi ✓');
+  if(currentTab==='rokad') renderRokad();
+  updateHeaderStats();
+  return false;
+}
+function deleteCurrentCash(){
+  if(!editingCashId) return;
+  if(!confirm('Yeh cash entry delete karni hai?')) return;
+  cashEntries = cashEntries.filter(c=>c.id!==editingCashId);
+  saveCashEntries();
+  closeCashModal();
+  toast('Entry delete ho gayi');
+  if(currentTab==='rokad') renderRokad();
 }
 
 /* ---------------- WHATSAPP ---------------- */
@@ -701,7 +919,7 @@ function updateHeaderBranding(){
 
 /* ---------------- EXPORT / IMPORT ---------------- */
 function exportData(){
-  const data = { exportedAt: new Date().toISOString(), parties, txns, settings };
+  const data = { exportedAt: new Date().toISOString(), parties, txns, cashEntries, rokadAnchor, settings };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type:'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -724,8 +942,10 @@ function importData(file){
       if(!confirm('Yeh purana sara data replace kar dega (parties, entries, settings). Continue karein?')) return;
       parties = data.parties;
       txns = data.txns;
+      cashEntries = Array.isArray(data.cashEntries) ? data.cashEntries : [];
+      rokadAnchor = data.rokadAnchor || null;
       if(data.settings) settings = Object.assign(settings, data.settings);
-      saveParties(); saveTxns(); saveSettings();
+      saveParties(); saveTxns(); saveCashEntries(); saveRokadAnchor(); saveSettings();
       updateHeaderBranding();
       switchTab('home');
       toast('Import ho gaya ✓');
@@ -739,8 +959,8 @@ function importData(file){
 function confirmResetAll(){
   if(!confirm('Sari parties aur entries hamesha ke liye delete ho jayengi. Pakka karna hai?')) return;
   if(!confirm('Ek baar aur confirm karo — yeh wapas nahi ho sakta.')) return;
-  parties = []; txns = [];
-  saveParties(); saveTxns();
+  parties = []; txns = []; cashEntries = []; rokadAnchor = null;
+  saveParties(); saveTxns(); saveCashEntries(); saveRokadAnchor();
   toast('Sara data delete ho gaya');
   switchTab('home');
 }
