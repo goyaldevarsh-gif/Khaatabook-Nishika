@@ -16,12 +16,14 @@ const LS_SETTINGS = 'nk_settings';
 const LS_CASH     = 'nk_cash_entries';
 const LS_ROKAD_ANCHOR = 'nk_rokad_anchor';
 const LS_STAFF    = 'nk_staff';
+const LS_STAFF_COLLECTIONS = 'nk_staff_collections';
 
 let parties = [];
 let txns = [];
 let cashEntries = [];
 let rokadAnchor = null; // { date: 'YYYY-MM-DD', amount: number }
 let staff = []; // munim/staff who sometimes collect cash on the firm's behalf
+let staffCollections = []; // manual UPI/cash entries into a staff's mobile, not linked to any party khata
 let settings = { firmName: 'Nishika Creation', ownerName: 'Divyansh Goyal' };
 
 let currentTab = 'home';
@@ -42,6 +44,8 @@ let editingCashId = null;
 let currentCashType = 'out';
 let currentCashFromStaffId = null;
 let editingStaffId = null;
+let editingStaffCollectionId = null;
+let currentStaffCollectionPurpose = 'shop';
 
 /* ---------------- persistence ---------------- */
 function loadAll(){
@@ -50,6 +54,7 @@ function loadAll(){
   try{ cashEntries = JSON.parse(localStorage.getItem(LS_CASH)) || []; }catch(e){ cashEntries = []; }
   try{ rokadAnchor = JSON.parse(localStorage.getItem(LS_ROKAD_ANCHOR)) || null; }catch(e){ rokadAnchor = null; }
   try{ staff = JSON.parse(localStorage.getItem(LS_STAFF)) || []; }catch(e){ staff = []; }
+  try{ staffCollections = JSON.parse(localStorage.getItem(LS_STAFF_COLLECTIONS)) || []; }catch(e){ staffCollections = []; }
   try{
     const s = JSON.parse(localStorage.getItem(LS_SETTINGS));
     if(s) settings = Object.assign(settings, s);
@@ -61,6 +66,7 @@ function saveSettings(){ localStorage.setItem(LS_SETTINGS, JSON.stringify(settin
 function saveCashEntries(){ localStorage.setItem(LS_CASH, JSON.stringify(cashEntries)); }
 function saveRokadAnchor(){ localStorage.setItem(LS_ROKAD_ANCHOR, JSON.stringify(rokadAnchor)); }
 function saveStaff(){ localStorage.setItem(LS_STAFF, JSON.stringify(staff)); }
+function saveStaffCollections(){ localStorage.setItem(LS_STAFF_COLLECTIONS, JSON.stringify(staffCollections)); }
 
 /* ---------------- utils ---------------- */
 function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,8); }
@@ -845,6 +851,10 @@ function getStaffCollectedTxns(staffId){
   return txns.filter(t=>t.type==='payment' && t.collectedBy===staffId)
     .sort((a,b)=> a.date===b.date ? a.createdAt-b.createdAt : (a.date<b.date?-1:1));
 }
+function getStaffManualCollections(staffId){
+  return staffCollections.filter(c=>c.staffId===staffId)
+    .sort((a,b)=> a.date===b.date ? a.createdAt-b.createdAt : (a.date<b.date?-1:1));
+}
 function getStaffSettledEntries(staffId){
   return cashEntries.filter(c=>c.fromStaffId===staffId)
     .sort((a,b)=> a.date===b.date ? a.createdAt-b.createdAt : (a.date<b.date?-1:1));
@@ -854,6 +864,7 @@ function computeStaffPending(staffId){
   if(!s) return 0;
   let bal = Number(s.openingPending)||0;
   bal += getStaffCollectedTxns(staffId).reduce((sum,t)=>sum+Number(t.amount),0);
+  bal += getStaffManualCollections(staffId).reduce((sum,c)=>sum+Number(c.amount),0);
   bal -= getStaffSettledEntries(staffId).reduce((sum,c)=>sum+Number(c.amount),0);
   return Math.round(bal*100)/100;
 }
@@ -918,10 +929,15 @@ function renderStaffKhata(){
     const p = parties.find(pp=>pp.id===t.partyId);
     return { date:t.date, dir:'in', amount:Number(t.amount), label:'Collected' + (p?' - '+p.name:''), sub:t.note||'', kind:'collected', partyId:t.partyId, createdAt:t.createdAt };
   });
+  const manualCollected = getStaffManualCollections(s.id).map(c=>({
+    date:c.date, dir:'in', amount:Number(c.amount),
+    label: 'UPI Mila' + (c.purpose==='personal' ? ' (Personal)' : ' (Dukaan)'),
+    sub:c.note||'', kind:'manual-collected', id:c.id, createdAt:c.createdAt
+  }));
   const settled = getStaffSettledEntries(s.id).map(c=>({
     date:c.date, dir:'out', amount:Number(c.amount), label:'Settlement (Cash Diya)', sub:c.note||'', kind:'settled', id:c.id, createdAt:c.createdAt
   }));
-  const all = collected.concat(settled).sort((a,b)=> a.date===b.date ? a.createdAt-b.createdAt : (a.date<b.date?-1:1));
+  const all = collected.concat(manualCollected, settled).sort((a,b)=> a.date===b.date ? a.createdAt-b.createdAt : (a.date<b.date?-1:1));
 
   const ledgerEl = document.getElementById('staff-khata-ledger');
   if(all.length===0 && !s.openingPending){
@@ -948,9 +964,11 @@ function renderStaffKhata(){
   all.forEach(m=>{
     running += (m.dir==='in'? m.amount : -m.amount);
     if(m.date!==lastDay){ rows.push(`<div class="ledger-date-label">${formatDayLabel(m.date)}</div>`); lastDay=m.date; }
-    const badgeIcon = m.kind==='collected' ? '⬆️' : '⬇️';
-    const badgeClass = m.kind==='collected' ? 'sale' : 'payment';
-    const clickAttr = m.kind==='collected' ? `onclick="openKhata('${m.partyId}')"` : `onclick="openCashModal({editId:'${m.id}'})"`;
+    const badgeIcon = m.kind==='settled' ? '⬇️' : '⬆️';
+    const badgeClass = m.kind==='settled' ? 'payment' : 'sale';
+    const clickAttr = m.kind==='collected' ? `onclick="openKhata('${m.partyId}')"`
+      : m.kind==='manual-collected' ? `onclick="openStaffCollectionModal('${s.id}','${m.id}')"`
+      : `onclick="openCashModal({editId:'${m.id}'})"`;
     rows.push(`
       <div class="ledger-row" ${clickAttr}>
         <div class="ledger-badge ${badgeClass}">${badgeIcon}</div>
@@ -969,6 +987,72 @@ function renderStaffKhata(){
 }
 function openSettlementModal(staffId){
   openCashModal({ fromStaffId: staffId });
+}
+
+/* ---- Staff manual collection (UPI/cash into their mobile, not linked to a party) ---- */
+function setStaffCollectionPurpose(purpose){
+  currentStaffCollectionPurpose = purpose;
+  document.getElementById('scf-purpose-shop').classList.toggle('active', purpose==='shop');
+  document.getElementById('scf-purpose-personal').classList.toggle('active', purpose==='personal');
+}
+function openStaffCollectionModal(staffId, editId){
+  selectedStaffId = staffId;
+  editingStaffCollectionId = editId || null;
+  const deleteBtn = document.getElementById('scf-delete-btn');
+  if(editingStaffCollectionId){
+    const c = staffCollections.find(x=>x.id===editingStaffCollectionId);
+    if(!c) return;
+    document.getElementById('staff-collection-modal-title').textContent = 'Entry Edit Karo';
+    setStaffCollectionPurpose(c.purpose||'shop');
+    document.getElementById('scf-note').value = c.note||'';
+    document.getElementById('scf-date').value = c.date;
+    document.getElementById('scf-amount').value = c.amount;
+    deleteBtn.style.display = 'block';
+  } else {
+    document.getElementById('staff-collection-modal-title').textContent = 'Collection Add Karo';
+    setStaffCollectionPurpose('shop');
+    document.getElementById('scf-note').value = '';
+    document.getElementById('scf-date').value = todayISO();
+    document.getElementById('scf-amount').value = '';
+    deleteBtn.style.display = 'none';
+  }
+  document.getElementById('overlay-staff-collection').classList.add('open');
+}
+function closeStaffCollectionModal(){
+  document.getElementById('overlay-staff-collection').classList.remove('open');
+  editingStaffCollectionId = null;
+}
+function saveStaffCollectionForm(e){
+  e.preventDefault();
+  const note = document.getElementById('scf-note').value.trim();
+  const date = document.getElementById('scf-date').value;
+  const amount = parseFloat(document.getElementById('scf-amount').value);
+  if(!note){ toast('Reason likho'); return false; }
+  if(!date){ toast('Date daalo'); return false; }
+  if(!amount || amount<=0){ toast('Sahi amount daalo'); return false; }
+
+  if(editingStaffCollectionId){
+    const c = staffCollections.find(x=>x.id===editingStaffCollectionId);
+    c.purpose=currentStaffCollectionPurpose; c.note=note; c.date=date; c.amount=amount;
+  } else {
+    staffCollections.push({ id: uid(), staffId: selectedStaffId, purpose: currentStaffCollectionPurpose, note, date, amount, createdAt: Date.now() });
+  }
+  saveStaffCollections();
+  closeStaffCollectionModal();
+  toast('Entry save ho gayi ✓');
+  if(document.getElementById('view-staff-khata').classList.contains('active')) renderStaffKhata();
+  if(currentTab==='staff') renderStaffList();
+  return false;
+}
+function deleteCurrentStaffCollection(){
+  if(!editingStaffCollectionId) return;
+  if(!confirm('Yeh entry delete karni hai?')) return;
+  staffCollections = staffCollections.filter(c=>c.id!==editingStaffCollectionId);
+  saveStaffCollections();
+  closeStaffCollectionModal();
+  toast('Entry delete ho gayi');
+  if(document.getElementById('view-staff-khata').classList.contains('active')) renderStaffKhata();
+  if(currentTab==='staff') renderStaffList();
 }
 
 /* ---- Staff add/edit modal ---- */
@@ -1024,11 +1108,12 @@ function saveStaffForm(e){
 }
 function deleteCurrentStaff(){
   if(!editingStaffId) return;
-  if(!confirm('Is staff ko delete karoge? Unke collect kiye hue Jama entries khaton mein rahenge, bas "kisne collect kiya" tag hat jayega aur wo seedha shop cash mein count honge.')) return;
+  if(!confirm('Is staff ko delete karoge? Unke collect kiye hue Jama entries khaton mein rahenge, bas "kisne collect kiya" tag hat jayega aur wo seedha shop cash mein count honge. Inki manual collection entries bhi delete ho jayengi.')) return;
   txns.forEach(t=>{ if(t.collectedBy===editingStaffId) t.collectedBy = null; });
   cashEntries.forEach(c=>{ if(c.fromStaffId===editingStaffId) c.fromStaffId = null; });
+  staffCollections = staffCollections.filter(c=>c.staffId!==editingStaffId);
   staff = staff.filter(s=>s.id!==editingStaffId);
-  saveTxns(); saveCashEntries(); saveStaff();
+  saveTxns(); saveCashEntries(); saveStaffCollections(); saveStaff();
   closeStaffModal();
   toast('Staff delete ho gaya');
   switchTab('staff');
@@ -1213,7 +1298,7 @@ function updateHeaderBranding(){
 
 /* ---------------- EXPORT / IMPORT ---------------- */
 function exportData(){
-  const data = { exportedAt: new Date().toISOString(), parties, txns, cashEntries, rokadAnchor, staff, settings };
+  const data = { exportedAt: new Date().toISOString(), parties, txns, cashEntries, rokadAnchor, staff, staffCollections, settings };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type:'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -1239,8 +1324,9 @@ function importData(file){
       cashEntries = Array.isArray(data.cashEntries) ? data.cashEntries : [];
       rokadAnchor = data.rokadAnchor || null;
       staff = Array.isArray(data.staff) ? data.staff : [];
+      staffCollections = Array.isArray(data.staffCollections) ? data.staffCollections : [];
       if(data.settings) settings = Object.assign(settings, data.settings);
-      saveParties(); saveTxns(); saveCashEntries(); saveRokadAnchor(); saveStaff(); saveSettings();
+      saveParties(); saveTxns(); saveCashEntries(); saveRokadAnchor(); saveStaff(); saveStaffCollections(); saveSettings();
       updateHeaderBranding();
       switchTab('home');
       toast('Import ho gaya ✓');
@@ -1254,8 +1340,8 @@ function importData(file){
 function confirmResetAll(){
   if(!confirm('Sari parties, staff aur entries hamesha ke liye delete ho jayengi. Pakka karna hai?')) return;
   if(!confirm('Ek baar aur confirm karo — yeh wapas nahi ho sakta.')) return;
-  parties = []; txns = []; cashEntries = []; rokadAnchor = null; staff = [];
-  saveParties(); saveTxns(); saveCashEntries(); saveRokadAnchor(); saveStaff();
+  parties = []; txns = []; cashEntries = []; rokadAnchor = null; staff = []; staffCollections = [];
+  saveParties(); saveTxns(); saveCashEntries(); saveRokadAnchor(); saveStaff(); saveStaffCollections();
   toast('Sara data delete ho gaya');
   switchTab('home');
 }

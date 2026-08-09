@@ -146,6 +146,7 @@
       <button class="btn btn-ghost" style="padding:6px 0 12px;margin-left:-4px" onclick="switchTab('staff')">← Staff List</button>
       <div class="khata-header" id="staff-khata-header"></div>
       <div class="khata-actions">
+        <button class="btn btn-secondary" style="flex:1" onclick="openStaffCollectionModal(selectedStaffId)">🧾 Collection Add Karo</button>
         <button class="btn btn-secondary" style="flex:1" onclick="openSettlementModal(selectedStaffId)">💰 Settlement (Cash Diya)</button>
       </div>
       <div class="section-title" style="margin-top:20px">Hisaab</div>
@@ -407,6 +408,41 @@
         <textarea id="staff-wa-message" rows="7"></textarea>
       </div>
       <button class="btn btn-whatsapp btn-block" onclick="sendStaffWhatsApp()">📲 WhatsApp Par Bhejo</button>
+    </div>
+  </div>
+
+  <!-- ============ MODAL: Staff Manual Collection (UPI not linked to a party) ============ -->
+  <div class="overlay" id="overlay-staff-collection" onclick="if(event.target===this) closeStaffCollectionModal()">
+    <div class="sheet">
+      <button class="sheet-close" onclick="closeStaffCollectionModal()">×</button>
+      <div class="sheet-handle"></div>
+      <div class="sheet-title" id="staff-collection-modal-title">Collection Add Karo</div>
+      <div style="height:6px"></div>
+      <p style="font-size:12.5px;color:var(--ink-soft);line-height:1.5;margin:0 0 14px">Jab inke UPI/mobile pe koi paisa aaye jo kisi party ke khata bill se juda nahi hai — dukaan ka ho ya personal — yahan daal do, taaki poora hisaab rahe.</p>
+      <form onsubmit="return saveStaffCollectionForm(event)">
+        <div class="type-toggle">
+          <div class="type-opt sel-cashout" id="scf-purpose-shop" onclick="setStaffCollectionPurpose('shop')">🏪 Dukaan Ka</div>
+          <div class="type-opt sel-cashin" id="scf-purpose-personal" onclick="setStaffCollectionPurpose('personal')">🙋 Personal</div>
+        </div>
+        <div class="field">
+          <label>Reason / Note *</label>
+          <input type="text" id="scf-note" required list="staff-collection-suggestions" placeholder="Jaise: Customer XYZ ka UPI (bina khata)">
+          <datalist id="staff-collection-suggestions">
+            <option value="Bina Khata Customer UPI">
+            <option value="Personal Use">
+          </datalist>
+        </div>
+        <div class="field">
+          <label>Date *</label>
+          <input type="date" id="scf-date" required>
+        </div>
+        <div class="field">
+          <label>Amount (₹) *</label>
+          <input type="number" id="scf-amount" required min="0.01" step="0.01" placeholder="0.00" inputmode="decimal">
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">Save Karo</button>
+        <button type="button" class="btn btn-danger-text btn-block" id="scf-delete-btn" style="display:none;margin-top:8px" onclick="deleteCurrentStaffCollection()">Entry Delete Karo</button>
+      </form>
     </div>
   </div>
 
